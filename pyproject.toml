@@ -1,0 +1,43 @@
+[project]
+name = "mtggen"
+version = "0.1.0"
+description = "Generate Magic: The Gathering-style Artwork from text"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pillow>=11",
+]
+
+[project.scripts]
+mtggen-fetch = "mtggen.fetch:fetch"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pyright]
+# Editors' Pyright: resolve imports from the uv venv, like mypy does.
+venvPath = "."
+venv = ".venv"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# One-line `if cond: return x` guards are the house style.
+ignore = ["E701"]
