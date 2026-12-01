@@ -5,11 +5,14 @@ description = "Generate Magic: The Gathering-style Artwork from text"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "matplotlib>=3.11.2",
     "pillow>=11",
+    "rich>=15.0.0",
 ]
 
 [project.scripts]
 mtggen-fetch = "mtggen.fetch:fetch"
+mtggen-stats = "mtggen.stats:stats"
 
 [build-system]
 requires = ["hatchling"]
