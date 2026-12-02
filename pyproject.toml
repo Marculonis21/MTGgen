@@ -8,11 +8,19 @@ dependencies = [
     "matplotlib>=3.11.2",
     "pillow>=11",
     "rich>=15.0.0",
+    "torch>=2.8",
+]
+
+[project.optional-dependencies]
+# Only on the GPU node: `uv sync --extra caption`.
+caption = [
+    "vllm>=0.11",  # Qwen3-VL support
 ]
 
 [project.scripts]
 mtggen-fetch = "mtggen.fetch:fetch"
 mtggen-stats = "mtggen.stats:stats"
+mtggen-caption = "mtggen.caption:caption"
 
 [build-system]
 requires = ["hatchling"]
