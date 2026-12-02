@@ -1,6 +1,7 @@
 # MTGgen
 
-Machine Learning service for generating new MTG card art with Machine Learning.
+Machine Learning service study for generating custom MTG card art using
+flow/diffusion models.
 
 ## Data preparation
 
