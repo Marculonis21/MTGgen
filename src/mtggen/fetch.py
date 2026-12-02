@@ -334,7 +334,7 @@ def build_record(
             "set": card["set"],
             "collector_number": card["collector_number"],
         },
-        "image_path": str(image_path),
+        "image_path": str(image_path.relative_to(snapshot)),  # e.g. images/<id>.jpg
         "width": width,
         "height": height,
     }
