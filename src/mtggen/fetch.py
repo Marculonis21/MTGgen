@@ -164,10 +164,8 @@ def fetch_snapshot(snapshot_id: str) -> tuple[Path, Path, bool]:
 
     settings = FetchSettings()
     retry = Retrier(settings.retries, settings.retry_backoff)
-
     source = ScryfallSource(settings.api_url, settings.user_agent, settings.request_delay)
-    bulk = source.fetch_bulk_unique_artwork()
-    
+
     bulk_path: Path | None = None
 
     if snapshot_id != "latest":
@@ -181,13 +179,10 @@ def fetch_snapshot(snapshot_id: str) -> tuple[Path, Path, bool]:
     if snapshot_id == "latest" or not bulk_path:
         bulk = source.fetch_bulk_unique_artwork()
         snapshot_id = bulk.date
-        log(f"Loading *latest* bulk: {snapshot_id}")
+        log(f"Loading *latest* bulk from source: {snapshot_id}")
 
         bulk_path = SNAPSHOT_DIR / snapshot_id / "bulk" / bulk.filename
 
-    if bulk_path.exists():
-        log("Bulk file: already exists")
-    else:
         log(f"Downloading bulk file {bulk.uri}")
         bulk_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -219,7 +214,6 @@ def fetch_snapshot(snapshot_id: str) -> tuple[Path, Path, bool]:
             else:
                 try:
                     retry(lambda: download(source, uri, dest, check=lambda x: None))  
-                    # retry(lambda: download(source, uri, dest, check=check_image))  
                     summary.downloaded += 1
                 except DownloadError as error:
                     summary.failed[uri] = str(error)
@@ -382,9 +376,3 @@ def fetch(argv: Sequence[str] | None = None) -> None:
     records = build_manifest(snapshot_path, bulk_path)
     manifest = write_manifest(snapshot_path, records)
     log(f"manifest: {len(records)} records -> {manifest}")
-
-
-
-
-
-
