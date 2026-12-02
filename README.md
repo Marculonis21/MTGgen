@@ -71,3 +71,38 @@ itself is never changed: the filter is applied when the training set is built (t
 `height` and `layout` fields are enough). Artworks that only exist on `art_series` cards (type
 line `Card`) have no useful name or type and are also left out. The numbers in the table are
 for that training set.
+
+### Captions
+
+Every training artwork gets two descriptions written by a vision-language model: a **short** one
+and a **long** one. During training they guide generation alongside the card metadata (type,
+colors, etc.). The likely captioner is the Qwen3-VL family, with the card's name and type line
+passed in the prompt as a hint.
+
+Things to watch for:
+
+1. **Leaking IP and metadata.** Strong VLMs recognize MTG art and write things like "Jace
+  Beleren casting a spell" or "Magic: The Gathering card art". Name, type and colors are already
+  separate conditioning, so the captions describe only what is visible: subject, pose, setting,
+  lighting, palette, composition. The prompt forbids naming the franchise, characters or artists.
+2. **Grounding with metadata.** Giving the card name and type line as a hint (e.g. *Goblin Guide*,
+  Creature — Goblin Scout) fixes most cases where the model identifies the wrong creature ("a man
+  in armor" for an elf or a vampire). The risk is that the model repeats that text back instead
+  of describing the image. Test both, with and without the hint.
+3. **Dark content.** A noticeable share of MTG art is horror or violence (zombies, gore, demons).
+  A model that refuses or tones it down leaves gaps or biased captions, so measure how often
+  that happens.
+4. **Length should match the text encoder.** About 15–25 words for the short caption, which fits a
+  CLIP encoder's 77 tokens. About 60–120 words for the long one, for T5- or LLM-based encoders.
+  Longer captions mostly add hallucinated detail.
+5. **One call per image.** Both captions come from a single request with structured (JSON)
+  output, so the image is encoded once.
+
+#### Model selection
+
+Two candidates, both of which fit on one 48 GB GPU:
+
+| Model | Precision | Weights | Notes |
+|---|---|---|---|
+| **Qwen3-VL-8B** | bf16 | ~17–18 GB | Baseline. Leaves plenty of room for batching. |
+| **Qwen3-VL-30B-A3B** (MoE) | FP8 | ~32 GB | Likely better at recognizing fantasy subjects. Only ~3B parameters are active per token, so it generates about as fast as a small model. |
