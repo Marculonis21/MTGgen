@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mtggen caption view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Served by `mtggen-view-caption` (captions.py), which does the reading and filtering. -->
+<style>
+  /* Gruvbox dark. Each variant gets its own hue, the same in the table and in its column. */
+  :root {
+    --bg: #1d2021; --bg0: #282828; --bg1: #3c3836; --bg2: #504945;
+    --fg: #ebdbb2; --fg4: #a89984; --gray: #928374;
+    --ok: #b8bb26; --warn: #fe8019; --err: #fb4934; --focus: #83a598;
+    --mono: "JetBrains Mono", "Iosevka", "Fira Code", "Cascadia Code", ui-monospace,
+            "DejaVu Sans Mono", monospace;
+    --read: "Charter", "Bitstream Charter", "Iowan Old Style", "Source Serif 4", "Noto Serif",
+            "DejaVu Serif", Georgia, serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px/1.5 var(--mono); padding-bottom: 32px; }
+  .hidden { display: none !important; }
+  :focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+
+  /* Top bar: the controls, in the order you use them. */
+  .bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+         padding: 8px 16px; background: var(--bg0); border-bottom: 1px solid var(--bg2); }
+  .bar h1 { font-size: 13px; font-weight: 700; margin: 0 8px 0 0; color: var(--fg); }
+  .bar label { color: var(--fg4); display: flex; align-items: center; gap: 6px; }
+  select, input[type=search] {
+    font: inherit; color: var(--fg); background: var(--bg1); border: 1px solid var(--bg2);
+    border-radius: 2px; padding: 2px 6px;
+  }
+  input[type=search] { width: 26ch; }
+  input[type=checkbox] { accent-color: var(--fg4); margin: 0; }
+  ::placeholder { color: var(--gray); }
+
+  /* Run table. */
+  details { padding: 10px 16px 0; }
+  summary { cursor: pointer; color: var(--fg4); width: fit-content; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 3px 14px 3px 0; white-space: nowrap; }
+  th { font-weight: 400; color: var(--gray); border-bottom: 1px solid var(--bg2); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.run { font-weight: 700; color: var(--hue); }
+  tr.off td { color: var(--gray); }
+  tr.off td.run { color: var(--gray); text-decoration: line-through; }
+  .swatch { display: inline-block; width: 8px; height: 8px; margin-right: 8px; background: var(--hue); }
+  tr.off .swatch { background: var(--bg2); }
+
+  /* The card: art and its record on the left, one column per shown variant on the right. */
+  main { padding: 14px 16px; }
+  .card { display: grid; grid-template-columns: minmax(260px, 440px) 1fr; gap: 18px; align-items: start; }
+  .art { position: sticky; top: 10px; }
+  .art img { display: block; width: 100%; object-fit: cover; object-position: center;
+             border: 1px solid var(--bg2); background: var(--bg0); }
+  .art img.full { object-fit: contain; aspect-ratio: auto !important; }
+  .record { margin-top: 10px; }
+  .record .name { font-size: 15px; font-weight: 700; }
+  .record dl { display: grid; grid-template-columns: auto 1fr; gap: 0 12px; margin: 6px 0 0; }
+  .record dt { color: var(--gray); }
+  .record dd { margin: 0; color: var(--fg4); overflow-wrap: anywhere; }
+
+  .variants { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .variant { background: var(--bg0); border-top: 2px solid var(--hue); padding: 8px 14px 14px; }
+  .variant h2 { margin: 0; font-size: 13px; color: var(--hue); }
+  .variant .model { color: var(--gray); overflow-wrap: anywhere; }
+  .caption { margin-top: 12px; }
+  .caption .head { display: flex; gap: 10px; color: var(--fg4); }
+  .caption .count.ok { color: var(--ok); }
+  .caption .count.out { color: var(--warn); }
+  .caption .target { color: var(--gray); }
+  .caption p { font: 16px/1.6 var(--read); margin: 2px 0 0; max-width: 68ch; }
+  .error { color: var(--err); margin-top: 12px; }
+  pre { font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg4);
+        background: var(--bg); border-left: 2px solid var(--err); padding: 8px 10px; margin: 6px 0 0;
+        max-height: 360px; overflow: auto; }
+  .missing { color: var(--gray); margin-top: 12px; }
+  .empty { color: var(--fg4); padding: 40px 0; max-width: 70ch; }
+  .empty code { color: var(--fg); }
+
+  /* Status line, as in the editor: where you are, what is loaded, which keys do what. */
+  .statusline { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center;
+                height: 24px; background: var(--bg1); color: var(--fg4); white-space: nowrap; overflow: hidden; }
+  .statusline > span { padding: 0 12px; }
+  .statusline .pos { background: var(--fg4); color: var(--bg0); font-weight: 700; height: 100%;
+                     display: flex; align-items: center; font-variant-numeric: tabular-nums; }
+  .statusline .msg { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .statusline .msg.err { color: var(--err); }
+  .statusline kbd { font: inherit; color: var(--fg); }
+
+  @media (max-width: 860px) {
+    .card { grid-template-columns: 1fr; }
+    .art { position: static; }
+    .statusline .keys { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>mtggen caption view</h1>
+  <label>snapshot <select id="snapshot"></select></label>
+  <label>show
+    <select id="filter">
+      <option value="all">all cards</option>
+      <option value="complete">cards in every shown run</option>
+      <option value="unparsed">cards with an unparsed answer</option>
+      <option value="length">cards with a caption off its target length</option>
+    </select>
+  </label>
+  <input id="search" type="search" placeholder="name or type line" aria-label="Search by name or type line">
+  <label><input id="full" type="checkbox"> full art instead of the training crop</label>
+</header>
+
+<details id="runs" open class="hidden">
+  <summary id="runs-title"></summary>
+  <table>
+    <thead><tr>
+      <th>show</th><th>run</th><th>hint</th><th>model</th><th>size</th>
+      <th class="num">rows</th><th class="num">unparsed</th>
+      <th class="num">short median</th><th class="num" id="short-target"></th>
+      <th class="num">long median</th><th class="num" id="long-target"></th>
+    </tr></thead>
+    <tbody id="runs-body"></tbody>
+  </table>
+</details>
+
+<main id="view"></main>
+
+<footer class="statusline">
+  <span class="pos" id="pos">0/0</span>
+  <span class="msg" id="msg">loading</span>
+  <span class="keys"><kbd>←</kbd> <kbd>→</kbd> move&ensp;<kbd>r</kbd> random&ensp;<kbd>/</kbd> search&ensp;<kbd>f</kbd> full art</span>
+</footer>
+
+<script>
+"use strict";
+
+const HUES = ["#8ec07c", "#83a598", "#d3869b", "#fabd2f", "#689d6a", "#458588", "#b16286", "#d79921"];
+const FILTERS = ["all", "complete", "unparsed", "length"];
+const DEFAULT_SIZE = [608, 448];
+
+const state = {
+  snapshot: null,
+  summary: null,     // /api/summary
+  hidden: new Set(), // variant keys switched off in the table
+  ids: [],           // the cards that pass the filter and search
+  index: 0,
+  request: 0,        // drops answers to requests that a newer one replaced
+};
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+function say(text, isError = false) {
+  $("msg").textContent = text;
+  $("msg").classList.toggle("err", isError);
+}
+
+async function api(path, params) {
+  const response = await fetch(`${path}?${new URLSearchParams(params)}`);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  return body;
+}
+
+// ---------- variants ----------
+
+const variants = () => state.summary?.variants ?? [];
+const shown = () => variants().filter((v) => !state.hidden.has(v.key));
+const hue = (v) => HUES[variants().indexOf(v) % HUES.length];
+const hintText = (v) => (v.hint ? "with hint" : "no hint");
+const pct = (part, whole) => (whole ? `${(100 * part / whole).toFixed(1)}%` : "–");
+
+function renderRuns() {
+  const s = state.summary;
+  $("runs").classList.toggle("hidden", !variants().length);
+  $("runs-title").textContent =
+    `${variants().length} variants over ${s.cards} cards (snapshot has ${s.artworks} artworks)`;
+  const [sLo, sHi] = s.word_ranges.short, [lLo, lHi] = s.word_ranges.long;
+  $("short-target").textContent = `short in ${sLo}–${sHi}`;
+  $("long-target").textContent = `long in ${lLo}–${lHi}`;
+
+  $("runs-body").replaceChildren(...variants().map((v) => {
+    const box = el("input", { type: "checkbox", checked: !state.hidden.has(v.key),
+                              ariaLabel: `Show ${v.run} ${hintText(v)}` });
+    box.addEventListener("change", () => {
+      box.checked ? state.hidden.delete(v.key) : state.hidden.add(v.key);
+      renderRuns();
+      refreshCards();
+    });
+    const unparsed = v.rows - v.parsed;
+    const row = el("tr", { className: state.hidden.has(v.key) ? "off" : "" },
+      el("td", {}, box),
+      el("td", { className: "run" }, el("span", { className: "swatch" }), v.run),
+      el("td", { textContent: hintText(v) }),
+      el("td", { textContent: v.model }),
+      el("td", { textContent: v.size.join("×") }),
+      el("td", { className: "num", textContent: v.rows }),
+      el("td", { className: "num", textContent: `${unparsed} (${pct(unparsed, v.rows)})` }),
+      el("td", { className: "num", textContent: v.short.median ?? "–" }),
+      el("td", { className: "num", textContent: pct(v.short.in_range, v.parsed) }),
+      el("td", { className: "num", textContent: v.long.median ?? "–" }),
+      el("td", { className: "num", textContent: pct(v.long.in_range, v.parsed) }));
+    row.style.setProperty("--hue", hue(v));
+    return row;
+  }));
+}
+
+// ---------- loading ----------
+
+async function openSnapshot(name, card = null) {
+  state.snapshot = name;
+  $("snapshot").value = name;
+  say(`reading ${name}, a full run takes a few seconds`);
+  state.summary = await api("/api/summary", { snapshot: name });
+  state.hidden.clear();
+  renderRuns();
+  await refreshCards(card);
+}
+
+async function refreshCards(keep = state.ids[state.index]) {
+  const request = ++state.request;
+  const params = [["snapshot", state.snapshot], ["filter", $("filter").value], ["q", $("search").value],
+                  ...shown().map((v) => ["variant", v.key])];
+  const { ids } = await api("/api/cards", params);
+  if (request !== state.request) return;
+  state.ids = ids;
+  state.index = Math.max(0, ids.indexOf(keep));
+  await showCard();
+}
+
+function go(delta) {
+  if (!state.ids.length) return;
+  state.index = (state.index + delta + state.ids.length) % state.ids.length;
+  showCard();
+}
+
+function syncUrl() {
+  const params = new URLSearchParams({ snapshot: state.snapshot });
+  if (state.ids.length) params.set("card", state.ids[state.index]);
+  if ($("filter").value !== "all") params.set("filter", $("filter").value);
+  if ($("search").value.trim()) params.set("q", $("search").value.trim());
+  history.replaceState(null, "", `?${params}`);
+}
+
+// ---------- the card ----------
+
+async function showCard() {
+  const request = ++state.request;
+  $("pos").textContent = state.ids.length ? `${state.index + 1}/${state.ids.length}` : "0/0";
+  syncUrl();
+
+  if (!state.ids.length) {
+    say(state.snapshot);
+    $("view").replaceChildren(emptyMessage());
+    return;
+  }
+  const card = await api("/api/card", { snapshot: state.snapshot, id: state.ids[state.index] });
+  if (request !== state.request) return;
+  say(`${state.snapshot}  ${card.id}`);
+  $("view").replaceChildren(el("div", { className: "card" },
+    renderArt(card),
+    el("div", { className: "variants" }, ...shown().map((v) => renderVariant(v, card.rows[v.key])))));
+}
+
+function emptyMessage() {
+  if (!variants().length) {
+    return el("div", { className: "empty" },
+      "This snapshot has no caption runs yet. Put run files in ",
+      el("code", { textContent: `data/snapshots/${state.snapshot}/captions/` }),
+      " and restart mtggen-view-caption.");
+  }
+  if (!shown().length) return el("div", { className: "empty", textContent: "Every run is switched off. Tick one in the table above." });
+  return el("div", { className: "empty", textContent: "No card matches this filter and search." });
+}
+
+function renderArt(card) {
+  const r = card.record;
+  const size = shown().find((v) => card.rows[v.key])?.size ?? DEFAULT_SIZE;
+  const img = el("img", { alt: r?.name ?? card.id,
+                          src: `/image?${new URLSearchParams({ snapshot: state.snapshot, id: card.id })}` });
+  img.style.aspectRatio = `${size[0]} / ${size[1]}`;
+  img.classList.toggle("full", $("full").checked);
+  img.addEventListener("error", () => img.replaceWith(el("div", { className: "missing", textContent: "Image file not found." })));
+
+  if (!r) return el("div", { className: "art" }, img, el("div", { className: "record" },
+    el("div", { className: "name", textContent: "Not in the manifest" })));
+
+  const fact = (term, value) => [el("dt", { textContent: term }), el("dd", { textContent: value })];
+  return el("div", { className: "art" }, img, el("div", { className: "record" },
+    el("div", { className: "name", textContent: r.name }),
+    el("dl", {},
+      ...fact("type", r.type_line),
+      ...fact("colors", r.color.length ? r.color.join("") : "colorless"),
+      ...fact("printing", `${r.printing.set.toUpperCase()} ${r.printing.collector_number}`),
+      ...fact("source", `${r.width}×${r.height}, crop ${size.join("×")}`),
+      ...fact("id", card.id))));
+}
+
+function renderCaption(kind, text, count) {
+  const [lo, hi] = state.summary.word_ranges[kind];
+  const ok = count >= lo && count <= hi;
+  return el("div", { className: "caption" },
+    el("div", { className: "head" },
+      el("span", { textContent: kind }),
+      el("span", { className: `count ${ok ? "ok" : "out"}`, textContent: `${count} words` }),
+      el("span", { className: "target", textContent: `target ${lo}–${hi}` })),
+    el("p", { textContent: text }));
+}
+
+function renderVariant(v, row) {
+  const column = el("section", { className: "variant" },
+    el("h2", { textContent: `${v.run}, ${hintText(v)}` }),
+    el("div", { className: "model", textContent: v.model }));
+  column.style.setProperty("--hue", hue(v));
+
+  if (!row) column.append(el("div", { className: "missing", textContent: "This run has no caption for this card." }));
+  else if (row.error != null) {
+    column.append(el("div", { className: "error", textContent: "The answer was not the JSON asked for. The model wrote:" }),
+                  el("pre", { textContent: row.raw ?? "" }));
+  } else {
+    column.append(renderCaption("short", row.short, row.short_words),
+                  renderCaption("long", row.long, row.long_words));
+  }
+  return column;
+}
+
+// ---------- wiring ----------
+
+function fail(error) { say(`error: ${error.message}`, true); }
+
+let searchTimer;
+$("snapshot").addEventListener("change", () => openSnapshot($("snapshot").value).catch(fail));
+$("filter").addEventListener("change", () => refreshCards().catch(fail));
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => refreshCards().catch(fail), 200);
+});
+$("full").addEventListener("change", () => {
+  document.querySelector(".art img")?.classList.toggle("full", $("full").checked);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input[type=search]")) {
+    if (e.key === "Escape" || e.key === "Enter") e.target.blur();
+    return;
+  }
+  if (e.target.matches("select") || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "ArrowLeft") go(-1);
+  else if (e.key === "ArrowRight") go(1);
+  else if (e.key === "r" && state.ids.length) go(Math.floor(Math.random() * state.ids.length));
+  else if (e.key === "f") { $("full").checked = !$("full").checked; $("full").dispatchEvent(new Event("change")); }
+  else if (e.key === "/") { e.preventDefault(); $("search").focus(); }
+});
+
+(async () => {
+  const url = new URLSearchParams(location.search);
+  if (FILTERS.includes(url.get("filter"))) $("filter").value = url.get("filter");
+  $("search").value = url.get("q") ?? "";
+
+  const { snapshots, default: fallback } = await api("/api/snapshots", {});
+  $("snapshot").replaceChildren(...snapshots.map((s) => el("option", { value: s, textContent: s })));
+  const name = snapshots.includes(url.get("snapshot")) ? url.get("snapshot") : fallback;
+  await openSnapshot(name, url.get("card"));
+})().catch(fail);
+</script>
+</body>
+</html>

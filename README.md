@@ -106,3 +106,13 @@ Two candidates, both of which fit on one 48 GB GPU:
 |---|---|---|---|
 | **Qwen3-VL-8B** | bf16 | ~17–18 GB | Baseline. Leaves plenty of room for batching. |
 | **Qwen3-VL-30B-A3B** (MoE) | FP8 | ~32 GB | Likely better at recognizing fantasy subjects. Only ~3B parameters are active per token, so it generates about as fast as a small model. |
+
+#### Viewing captions
+
+```
+uv run mtggen-view-caption --snapshot_id <id>   # opens http://127.0.0.1:8000
+```
+
+Shows each artwork next to the captions of every run in `data/snapshots/<id>/captions/`, with
+and without the hint as separate columns. Copy runs from the cluster into that folder and restart
+the viewer to see them.
