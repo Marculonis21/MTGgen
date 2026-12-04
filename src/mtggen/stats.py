@@ -216,7 +216,8 @@ def print_tables(stats: dict[str, Any]) -> None:
     print_counts("Colors (artworks containing the color)", stats["colors"]["single"], stats)
     print_counts("Color combinations", stats["colors"]["combinations"], stats, top=15)
     print_counts("Number of colors", stats["colors"]["number_of_colors"], stats)
-    print_counts("Card types (an artwork counts once per type)", stats["types"]["card_types"], stats)
+    print_counts("Card types (an artwork counts once per type)", stats["types"]["card_types"],
+                 stats)
     print_counts("Supertypes", stats["types"]["supertypes"], stats)
     print_counts(
         f"Top {TOP_SUBTYPES} subtypes (of {stats['types']['subtypes_total']})",
@@ -288,7 +289,9 @@ def print_aspect_ratios(stats: dict[str, Any]) -> None:
     console.print(table)
 
 
-def print_counts(title: str, data: dict[str, int], stats: dict[str, Any], top: int | None = None) -> None:
+def print_counts(
+    title: str, data: dict[str, int], stats: dict[str, Any], top: int | None = None
+) -> None:
     table = Table(title=title)
     table.add_column("name")
     table.add_column("artworks", justify="right")
@@ -342,7 +345,9 @@ def size_arrays(stats: dict[str, Any]) -> tuple[list[int], list[int], list[int]]
     widths, heights, ns = [], [], []
     for size, n in stats["subsets"]["all"]["sizes"].items():
         w, h = size.split("x")
-        widths.append(int(w)); heights.append(int(h)); ns.append(n)
+        widths.append(int(w))
+        heights.append(int(h))
+        ns.append(n)
     return widths, heights, ns
 
 
@@ -361,7 +366,8 @@ def bars(ax: Any, data: dict[str, int], top: int | None = None, log: bool = Fals
 def figure_sizes(stats: dict[str, Any], plt: Any) -> Any:
     widths, heights, ns = size_arrays(stats)
     fig, axes = plt.subplots(1, 2, figsize=(10, 4), sharey=True)
-    for ax, values, label in zip(axes, (widths, heights), ("Width (px)", "Height (px)")):
+    for ax, values, label in zip(axes, (widths, heights), ("Width (px)", "Height (px)"),
+                                 strict=True):
         ax.hist(values, bins=40, weights=ns, color=BLUE, rwidth=0.9)
         ax.set_xlabel(label)
         ax.set_yscale("log")
@@ -373,7 +379,8 @@ def figure_sizes(stats: dict[str, Any], plt: Any) -> Any:
 def figure_aspect_ratio(stats: dict[str, Any], plt: Any) -> Any:
     widths, heights, ns = size_arrays(stats)
     fig, ax = plt.subplots(figsize=(10, 4))
-    ax.hist([w / h for w, h in zip(widths, heights)], bins=80, weights=ns, color=BLUE, rwidth=0.9)
+    ax.hist([w / h for w, h in zip(widths, heights, strict=True)], bins=80, weights=ns,
+            color=BLUE, rwidth=0.9)
     ax.set_yscale("log")
     ax.set_xlabel("Aspect ratio (width ÷ height)")
     ax.set_ylabel("Artworks (log)")
@@ -390,8 +397,9 @@ def figure_size_scatter(stats: dict[str, Any], plt: Any) -> Any:
     fig, ax = plt.subplots(figsize=(7, 6))
     ax.scatter(widths, heights, s=[12 + 3 * n ** 0.5 for n in ns], color=BLUE, alpha=0.6,
                edgecolors="white", linewidths=0.8)
-    for w, h, n in sorted(zip(widths, heights, ns), key=lambda t: -t[2])[:3]:
-        ax.annotate(f"{w}×{h}  ({n:,})", (w, h), textcoords="offset points", xytext=(8, 8), fontsize=8)
+    for w, h, n in sorted(zip(widths, heights, ns, strict=True), key=lambda t: -t[2])[:3]:
+        ax.annotate(f"{w}×{h}  ({n:,})", (w, h), textcoords="offset points", xytext=(8, 8),
+                    fontsize=8)
     ax.set_xlabel("Width (px)")
     ax.set_ylabel("Height (px)")
     ax.set_title("Exact sizes (marker area grows with the number of artworks)")
@@ -400,7 +408,7 @@ def figure_size_scatter(stats: dict[str, Any], plt: Any) -> Any:
 
 def figure_sweep(stats: dict[str, Any], plt: Any) -> Any:
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
-    for ax, (name, label) in zip(axes, SUBSETS.items()):
+    for ax, (name, label) in zip(axes, SUBSETS.items(), strict=True):
         rows = stats["subsets"][name]["resolution_sweep"]
         x = [r["resolution"] for r in rows]
         none = [r["no_upscale_pct"] for r in rows]
@@ -408,7 +416,8 @@ def figure_sweep(stats: dict[str, Any], plt: Any) -> Any:
         ax.plot(x, none, color=BLUE, linewidth=2, marker="o", markersize=5)
         ax.plot(x, little, color=ORANGE, linewidth=2, marker="o", markersize=5)
         ax.text(x[-1], none[-1], " no upscaling", color=INK, fontsize=8, va="center")
-        ax.text(x[-1], little[-1], f" ≤{UPSCALE_TOLERANCE}× upscaling", color=INK, fontsize=8, va="center")
+        ax.text(x[-1], little[-1], f" ≤{UPSCALE_TOLERANCE}× upscaling", color=INK, fontsize=8,
+                va="center")
         ax.set_xticks(x)
         ax.set_xlim(x[0], x[-1] * 1.15)
         ax.set_ylim(0, 102)
@@ -462,7 +471,8 @@ def read_manifest(path: Path) -> list[dict[str, Any]]:
 
 
 def stats(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Statistics and figures for a Snapshot's manifest.")
+    parser = argparse.ArgumentParser(
+        description="Statistics and figures for a Snapshot's manifest.")
     parser.add_argument(
         "--snapshot_id", type=str, default=None,
         help="Snapshot whose manifest.jsonl to load (default: the newest local one).",

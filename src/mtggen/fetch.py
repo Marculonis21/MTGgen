@@ -5,27 +5,24 @@ Files are downloaded to a `.part` file and moved into place only once complete
 That's what lets an interrupted fetch resume by skipping files already on disk.
 """
 
-import glob
-import time
-import gzip
-from datetime import datetime 
-from collections.abc import Callable, Iterator, Sequence
 import argparse
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
-
-from PIL import Image
-
+import glob
+import gzip
 import http.client
-import urllib.error
-import urllib.request
-from urllib.parse import urlparse
-from contextlib import contextmanager
 import json
 import shutil
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
-from rich.progress import Progress
+from PIL import Image
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -117,7 +114,8 @@ class ScryfallSource:
             entries = index.get("data")
             for entry in entries:
                 if entry.get("type") == "unique_artwork":
-                    return BulkEntry(datetime.fromisoformat(entry['updated_at']).date().isoformat(),entry["jsonl_download_uri"])
+                    updated = datetime.fromisoformat(entry["updated_at"]).date().isoformat()
+                    return BulkEntry(updated, entry["jsonl_download_uri"])
 
             raise DownloadError("Unique_artwork missing from bulk.",retryable=False)
 
@@ -156,11 +154,14 @@ class ScryfallSource:
         except urllib.error.HTTPError as error:
             retryable = error.code == 429 or error.code >= 500
             raise DownloadError(f"{uri}: HTTP {error.code}", retryable) from None
-        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException) as error:
+        except (
+            urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException
+        ) as error:
             raise DownloadError(f"{uri}: {error}", retryable=True) from None
 
 def fetch_snapshot(snapshot_id: str) -> tuple[Path, Path, bool]:
-    """Fetch into `snapshots`. Returns Path to the snapshot and bulk and False if some images still failed after retries."""
+    """Fetch into `snapshots`. Returns Path to the snapshot and bulk and False if some images
+    still failed after retries."""
 
     settings = FetchSettings()
     retry = Retrier(settings.retries, settings.retry_backoff)
@@ -213,7 +214,7 @@ def fetch_snapshot(snapshot_id: str) -> tuple[Path, Path, bool]:
                 summary.on_disk += 1
             else:
                 try:
-                    retry(lambda: download(source, uri, dest, check=lambda x: None))  
+                    retry(lambda: download(source, uri, dest, check=lambda x: None))
                     summary.downloaded += 1
                 except DownloadError as error:
                     summary.failed[uri] = str(error)
@@ -262,7 +263,8 @@ def artwork_faces(card: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """The parts of a bulk entry that are Artworks: each face if faces have their own image."""
     faces = card.get("card_faces", [])
 
-    # multi-face cards do not have their own image uris -- have card_faces tag with list of faces and their uris
+    # multi-face cards do not have their own image uris -- have card_faces tag with list of faces
+    # and their uris
     if "image_uris" not in card and any("image_uris" in face for face in faces):
         yield from faces
     else:
@@ -302,7 +304,8 @@ def check_bulk(path: Path) -> None:
         raise DownloadError(f"Unreadable bulk file ({error})", retryable=True) from None
 
 def face_field(card: dict[str, Any], face: dict[str, Any], key: str, default: Any = None) -> Any:
-    """`key` from the face if it has it, else from the card (transform cards have no top-level type_line)."""
+    """`key` from the face if it has it, else from the card (transform cards have no top-level
+    type_line)."""
     return face[key] if key in face else card.get(key, default)
 
 def build_record(
@@ -365,7 +368,9 @@ def log(message: str) -> None:
 
 def fetch(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Fetch snapshot from Scryfall.")
-    parser.add_argument("--snapshot_id", type=str, default="latest", help="Snapshot ID, such as 'latest' for loading the latest bulk update (daily) or specific snapshot ID to be loaded or saved as.")
+    parser.add_argument("--snapshot_id", type=str, default="latest",
+                        help="Snapshot ID, such as 'latest' for loading the latest bulk update "
+                             "(daily) or specific snapshot ID to be loaded or saved as.")
     args = parser.parse_args(argv)
 
     snapshot_path, bulk_path, success = fetch_snapshot(args.snapshot_id)

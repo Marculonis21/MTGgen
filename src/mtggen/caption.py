@@ -9,7 +9,7 @@ writes `<snapshot>/captions/<run_name>.jsonl`, one line per (Artwork, hint mode)
 holds the model's text, which is how refusals show up. If the file exists the run
 stops, unless `--resume` says to continue it or `--overwrite` to start it over.
 
-Only `Captioner` needs vLLM (the `caption` extra), so everything else runs
+Only `Captioner` needs vLLM (the `train` extra), so everything else runs
 without a GPU.
 """
 
@@ -92,8 +92,8 @@ def require_vllm() -> None:
     """Stop with a hint if the `caption` extra isn't installed (checked without importing it)."""
     if find_spec("vllm") is None:
         raise SystemExit(
-            "caption: vLLM is not installed. It is the optional `caption` extra, "
-            "installed with:\n\n    uv sync --extra caption\n"
+            "caption: vLLM is not installed. It is part of the optional `train` extra, "
+            "installed with:\n\n    uv sync --extra train\n"
         )
 
 
@@ -103,11 +103,11 @@ class Captioner:
     def __init__(
         self, model: str, max_tokens: int, max_model_len: int, gpu_memory_utilization: float
     ) -> None:
-        # Imported here so the rest of the module works without the `caption` extra.
+        # Imported here so the rest of the module works without the `train` extra.
         from transformers import AutoProcessor  # type: ignore[import-not-found, unused-ignore]
         from vllm import LLM, SamplingParams  # type: ignore[import-not-found, unused-ignore]
 
-        self.processor = AutoProcessor.from_pretrained(model)
+        self.processor = AutoProcessor.from_pretrained(model)  # type: ignore[no-untyped-call, unused-ignore]
         self.llm = LLM(
             model=model,
             max_model_len=max_model_len,
@@ -166,7 +166,9 @@ def caption_records(
         unparsed = 0
         for items in loader:
             requests = [(item, hint) for item in items for hint in hints]
-            texts = captioner([(item["image"], build_prompt(item["record"], hint)) for item, hint in requests])
+            texts = captioner([(item["image"],
+                                build_prompt(item["record"], hint))
+                               for item, hint in requests])
 
             for (item, hint), text in zip(requests, texts, strict=True):
                 row = result_row(item["record"], hint, text, model, size)
@@ -281,16 +283,16 @@ def caption(argv: Sequence[str] | None = None) -> None:
             "pass --resume to continue it, or --overwrite to replace it."
         )
 
-    records = data.training_records(data.load_manifest(snapshot))
-    records = data.select(records, sample=args.sample, seed=args.seed)
-    log(f"{len(records)} Artworks from {snapshot.name}, hint: {args.hint}, size: {args.size}")
+    dataset = data.build_dataset(snapshot, sample=args.sample, seed=args.seed, size=args.size)
+    assert isinstance(dataset, data.ArtworkDataset)  # single, no holdout 
+    log(f"{len(dataset)} Artworks from {snapshot.name}, hint: {args.hint}, size: {args.size}")
 
     done: set[str] = set()
     if args.resume and out.exists():
         done = load_done(out, args.model, args.size, HINT_MODES[args.hint])
-        records = [r for r in records if r["id"] not in done]
-        log(f"resuming: {len(done)} already captioned, {len(records)} to go")
-        if not records:
+        dataset.records = [r for r in dataset.records if r["id"] not in done]
+        log(f"resuming: {len(done)} already captioned, {len(dataset)} to go")
+        if not dataset.records:
             log(f"nothing left to caption -> {out}")
             return
 
@@ -298,7 +300,6 @@ def caption(argv: Sequence[str] | None = None) -> None:
         args.model, args.max_tokens, args.max_model_len, args.gpu_memory_utilization
     )
 
-    dataset = data.ArtworkDataset(snapshot, records, args.size)
     caption_records(
         captioner, dataset, HINT_MODES[args.hint], out,
         args.model, args.size, args.batch_size, args.num_workers, len(done),
