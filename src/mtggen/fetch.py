@@ -373,6 +373,7 @@ def fetch(argv: Sequence[str] | None = None) -> None:
     if not success:
         return
 
+    log("manifest: building manifest")
     records = build_manifest(snapshot_path, bulk_path)
     manifest = write_manifest(snapshot_path, records)
     log(f"manifest: {len(records)} records -> {manifest}")
