@@ -107,6 +107,14 @@ Two candidates, both of which fit on one 48 GB GPU:
 | **Qwen3-VL-8B** | bf16 | ~17–18 GB | Baseline. Leaves plenty of room for batching. |
 | **Qwen3-VL-30B-A3B** (MoE) | FP8 | ~32 GB | Likely better at recognizing fantasy subjects. Only ~3B parameters are active per token, so it generates about as fast as a small model. |
 
+#### Results
+
+On a 100-artwork test, both models wrote accurate captions with no refusals. The 8B stayed within
+the target lengths, while the 30B's long captions ran to about 130 words, so the full run used
+**Qwen3-VL-8B with the metadata hint**. It captioned all 51,439 training artworks in about
+2.5 hours on one GPU (median 20 / 91 words). 14 of the captions switch to Chinese partway through or
+say "planeswalker"; those are filtered out when the training set is built.
+
 #### Viewing captions
 
 ```
