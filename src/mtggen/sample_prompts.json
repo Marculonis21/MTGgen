@@ -1,0 +1,20 @@
+[
+  {"kind": "holdout", "id": "da731121-6896-428a-999b-363877fd07d7", "caption": "both", "note": "Kiln Fiend, red creature"},
+  {"kind": "holdout", "id": "df33296b-b94d-49f2-8aa6-f0c20b80256a", "caption": "short", "note": "Honored Hydra, green creature"},
+  {"kind": "holdout", "id": "7a0a19d4-b8c0-4ea1-9a0e-73140195c9ee", "caption": "both", "note": "Glory Bearers, white enchantment creature"},
+  {"kind": "holdout", "id": "a7236fa1-820b-4c67-b27c-1bbb79491f2e", "caption": "none", "note": "Phyrexian Arena, black enchantment, metadata only"},
+  {"kind": "holdout", "id": "3969c8b1-8536-4992-99c1-e338c7ac2145", "caption": "long", "note": "Vodalian Wave-Knight, multicolor creature, long caption only"},
+  {"kind": "holdout", "id": "2e1f6564-08a2-4989-89b4-8859994d7762", "caption": "short", "note": "Arid Mesa, colorless land"},
+
+  {"kind": "train", "id": "3369f63a-8d88-4374-9cdf-e28cf019c219", "caption": "none", "note": "Baneslayer Angel, 1 artwork: memorization check"},
+  {"kind": "train", "id": "b2db5e72-3c35-4ca4-9ee2-ec56e6425569", "caption": "none", "note": "Thragtusk, 2 artworks: memorization check"},
+  {"kind": "train", "id": "301a64d3-22a2-4e28-90ef-f587703c6e8a", "caption": "none", "note": "Serra Angel, 14 artworks: memorization check"},
+  {"kind": "train", "id": "07790c79-c369-4a6f-b351-4346b1933c36", "caption": "none", "note": "Lightning Bolt, 31 artworks: memorization check"},
+
+  {"kind": "invented", "name": "Emberwing Sentinel", "type_line": "Creature — Phoenix Soldier", "color": ["R"], "short": "A knight in molten armor with burning wings hovers above a volcanic fortress at dusk."},
+  {"kind": "invented", "name": "Tidecaller's Archive", "type_line": "Artifact", "color": ["U"], "short": "A floating library of coral shelves drifts beneath the ocean surface, lit by shafts of pale blue light."},
+  {"kind": "invented", "name": "Mossgrave Wanderer", "type_line": "Creature — Treefolk Druid", "color": ["G"]},
+  {"kind": "invented", "name": "Oath of the Silver Dawn", "type_line": "Sorcery", "color": ["W"], "long": "A line of knights in polished silver armor kneels on a hilltop at sunrise, swords planted point-down in the grass before them. A robed priestess raises a glowing banner above them, its light spilling across their helmets. The sky is pale gold fading to soft blue, with long shadows stretching toward the viewer. The palette is dominated by white, silver and warm gold. The composition is wide and symmetrical, with the priestess at the center, and the mood is solemn and hopeful."},
+  {"kind": "invented", "name": "Gloomfen Bog", "type_line": "Land", "color": [], "short": "A misty swamp at night with twisted dead trees and glowing purple lights hovering over black water."},
+  {"kind": "invented", "name": "Vex, the Bone Merchant", "type_line": "Legendary Creature — Vampire Rogue", "color": ["B", "R"], "short": "A pale vampire in a crimson coat displays rows of carved bones on a candlelit market stall."}
+]

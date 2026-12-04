@@ -12,15 +12,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Only on the GPU node: `uv sync --extra caption`.
-caption = [
-    "vllm>=0.11",  # Qwen3-VL support
+# Only on the GPU node: `uv sync --extra train` (captioning + training).
+train = [
+    "vllm>=0.11",            # Qwen3-VL captioning
+    "diffusers>=0.31",       # SD3.5 support
+    "transformers>=4.45",    # CLIP + T5 text encoders; vllm pins the exact version
+    "accelerate>=1.0",
+    "peft>=0.13",            # LoRA
+    "sentencepiece>=0.2",    # T5 tokenizer
 ]
 
 [project.scripts]
 mtggen-fetch = "mtggen.fetch:fetch"
 mtggen-stats = "mtggen.stats:stats"
 mtggen-caption = "mtggen.caption:caption"
+mtggen-train = "mtggen.train:train"
 mtggen-view-caption = "viewer.captions:main"
 
 [build-system]

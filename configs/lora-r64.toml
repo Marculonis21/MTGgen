@@ -1,0 +1,38 @@
+# Run 1 (docs/training-spec.md): LoRA on SD3.5 Medium, one A40, one 8 h job.
+# The run name defaults to this file's name: data/runs/lora-r64/.
+
+model = "stabilityai/stable-diffusion-3.5-medium"
+captions = "full-8b"
+size = [608, 448]
+seed = 42
+t5_max_tokens = 256
+
+[training]
+rank = 64
+lr = 1e-4
+warmup_steps = 200
+batch_size = 16
+grad_accum = 1
+max_hours = 7.5
+gradient_checkpointing = true
+num_workers = 4
+
+[flow]
+logit_mean = 0.0
+logit_std = 1.0
+# shift = 3.0            # unset = the scheduler's default
+
+[dropout]
+empty = 0.10             # whole prompt blank (classifier-free guidance)
+encoder = 0.10           # each encoder blanked independently
+caption = 0.40
+name = 0.25
+t5_long = 0.50           # T5 gets the long caption, otherwise the short one
+
+[outputs]
+log_every = 20
+checkpoint_every = 1000
+sample_every = 500
+sample_steps = 28
+guidance = 7.0
+prep_batch_size = 32

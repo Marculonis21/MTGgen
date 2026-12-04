@@ -124,3 +124,17 @@ uv run mtggen-view-caption --snapshot_id <id>   # opens http://127.0.0.1:8000
 Shows each artwork next to the captions of every run in `data/snapshots/<id>/captions/`, with
 and without the hint as separate columns. Copy runs from the cluster into that folder and restart
 the viewer to see them.
+
+## Hosting requirements
+
+The model is fine-tuned from Stable Diffusion 3.5 Medium, which is under the
+[Stability AI Community License](https://stability.ai/community-license). Before the hosted
+service (or the published weights) goes public, it must include the license's attribution
+(Section IV(a)):
+
+- A copy of the Stability AI Community License.
+- A `Notice` text file with the line *"This Stability AI Model is licensed under the Stability
+  AI Community License, Copyright © Stability AI Ltd. All Rights Reserved"*. It must also say
+  that the model was modified and how (fine-tuned on MTG artwork), with our own attributions
+  kept clearly apart from Stability's.
+- **"Powered by Stability AI"** shown prominently in the UI or on an about page.
