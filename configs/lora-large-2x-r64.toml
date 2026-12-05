@@ -1,0 +1,43 @@
+# LoRA on SD3.5 Large at 2x size: 1216x896 (~1.1 MP, Large's native resolution), so faces and
+# small details get 4x the patches. The art crops are ~626x457, so data.load_image upscales them
+# with Lanczos: no new detail, but the model composes and renders at the scale it was trained for.
+# Otherwise the same as configs/lora-large-r64.toml. Compare the two runs at equal epochs, not
+# steps, since the batch sizes differ.
+#
+# Latent cache: data/snapshots/<id>/latents/1216x896/, ~28 GB, built once (~3 h on an A40).
+
+model = "stabilityai/stable-diffusion-3.5-large"
+captions = "full-8b"
+size = [1216, 896]
+seed = 42
+t5_max_tokens = 256
+
+[training]
+rank = 64
+lr = 1e-4
+warmup_steps = 200
+batch_size = 4           # 4x the tokens per image of the 608x448 run; not yet known to fit
+grad_accum = 1
+max_hours = 7.5
+gradient_checkpointing = true
+num_workers = 6
+
+[flow]
+logit_mean = 0.0
+logit_std = 1.0
+# shift = 3.0            # unset = the scheduler's default, tuned for ~1 MP
+
+[dropout]
+empty = 0.10             # whole prompt blank (classifier-free guidance)
+encoder = 0.10           # each encoder blanked independently
+caption = 0.40
+name = 0.25
+t5_long = 0.50           # T5 gets the long caption, otherwise the short one
+
+[outputs]
+log_every = 20
+checkpoint_every = 1000
+sample_every = 1000      # a Large grid at this size takes ~12-15 min
+sample_steps = 28
+guidance = 3.5
+prep_batch_size = 8      # VAE activations are 4x larger than at 608x448
