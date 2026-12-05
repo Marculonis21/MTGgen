@@ -1,0 +1,40 @@
+# LoRA on SD3.5 Large, run alongside the Medium run (configs/lora-r64.toml) for comparison.
+# The run name defaults to this file's name: data/runs/lora-large-r64/.
+# Same data, prompts and dropout as the Medium run; only the model, guidance and maybe the batch differ.
+# Large is about 3x slower per step: ~3,500 steps per 8 h job at batch 16, so it spans several jobs.
+
+model = "stabilityai/stable-diffusion-3.5-large"
+captions = "full-8b"
+size = [608, 448]        # 0.27 MP, well below Large's ~1 MP training size
+seed = 42
+t5_max_tokens = 256
+
+[training]
+rank = 64
+lr = 1e-4
+warmup_steps = 200
+batch_size = 16          # not yet known to fit on an A40; drop to 8 if the test job runs out of memory
+grad_accum = 1
+max_hours = 8
+gradient_checkpointing = true
+num_workers = 6
+
+[flow]
+logit_mean = 0.0
+logit_std = 1.0
+# shift = 3.0            # unset = the scheduler's default; try lower if samples lack structure
+
+[dropout]
+empty = 0.10             # whole prompt blank (classifier-free guidance)
+encoder = 0.10           # each encoder blanked independently
+caption = 0.40
+name = 0.25
+t5_long = 0.50           # T5 gets the long caption, otherwise the short one
+
+[outputs]
+log_every = 20
+checkpoint_every = 1000
+sample_every = 500
+sample_steps = 28
+guidance = 3.5           # Stability's recommended value for Large
+prep_batch_size = 32
