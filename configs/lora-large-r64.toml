@@ -13,9 +13,9 @@ t5_max_tokens = 256
 rank = 64
 lr = 1e-4
 warmup_steps = 200
-batch_size = 16          # not yet known to fit on an A40; drop to 8 if the test job runs out of memory
+batch_size = 16          # fits on an A40 (test job, 3.0 Artworks/s)
 grad_accum = 1
-max_hours = 8
+max_hours = 3            # 4 h test job: ~40 min setup and model download come before this clock
 gradient_checkpointing = true
 num_workers = 6
 
