@@ -13,9 +13,9 @@ lr = 1e-4
 warmup_steps = 200
 batch_size = 16
 grad_accum = 1
-max_hours = 7.5
-gradient_checkpointing = true
-num_workers = 4
+max_hours = 7
+gradient_checkpointing = false
+num_workers = 6
 
 [flow]
 logit_mean = 0.0
@@ -34,5 +34,5 @@ log_every = 20
 checkpoint_every = 1000
 sample_every = 500
 sample_steps = 28
-guidance = 7.0
+guidance = 4.5
 prep_batch_size = 32

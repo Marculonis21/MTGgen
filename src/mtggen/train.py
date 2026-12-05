@@ -168,7 +168,7 @@ def prepare_latents(
 
     mine = todo[accel.process_index::accel.num_processes]
     dataset = data.ArtworkDataset(snapshot, mine, size, transform=to_tensor)
-    loader = DataLoader(dataset, batch_size=batch_size, num_workers=num_workers, collate_fn=lambda items: items)
+    loader = DataLoader(dataset, batch_size=batch_size, num_workers=num_workers, collate_fn=list)
 
     with progress_bar(accel) as progress:
         task = progress.add_task("latents (process 0 only)", total=len(mine))

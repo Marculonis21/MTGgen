@@ -38,7 +38,7 @@ class Outputs:
     checkpoint_every: int = 1000
     sample_every: int = 500       # 0 = no sample grids
     sample_steps: int = 28
-    guidance: float = 7.0
+    guidance: float = 4.5         # SD3.5 Medium's recommended CFG; 7.0 oversaturates
     prep_batch_size: int = 32
 
 
