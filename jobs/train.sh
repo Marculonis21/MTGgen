@@ -44,7 +44,8 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 
 # --- Python and uv
 module add "$PYTHON_MODULE" || { echo >&2 "Module $PYTHON_MODULE not found!"; exit 2; }
-curl -LsSf https://astral.sh/uv/install.sh | sh || { echo >&2 "UV install failed"; exit 2; }
+curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$SCRATCHDIR/uv" UV_NO_MODIFY_PATH=1 sh || { echo >&2 "UV install failed"; exit 2; }
+export PATH=$SCRATCHDIR/uv:$PATH
 cd "$SCRATCHDIR" || exit 1
 
 # --- Code and environment
