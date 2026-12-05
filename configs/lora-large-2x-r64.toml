@@ -40,4 +40,4 @@ checkpoint_every = 1000
 sample_every = 1000      # a Large grid at this size takes ~12-15 min
 sample_steps = 28
 guidance = 3.5
-prep_batch_size = 8      # VAE activations are 4x larger than at 608x448
+prep_batch_size = 2      # 8 runs out of memory: Large's models take ~27 GB before the fp32 VAE

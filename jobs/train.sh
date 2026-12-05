@@ -1,7 +1,7 @@
 #!/bin/bash
 
 #PBS -N mtggen-train
-#PBS -l select=1:ncpus=8:ngpus=1:gpu_cap=sm_80:mem=64gb:gpu_mem=40gb:scratch_local=100gb
+#PBS -l select=1:ncpus=8:ngpus=1:gpu_cap=sm_80:mem=64gb:gpu_mem=40gb:scratch_local=150gb
 #PBS -l walltime=9:00:00
 
 set -uo pipefail
@@ -16,6 +16,7 @@ CONFIG=${CONFIG:?pass CONFIG=configs/<name>.toml with qsub -v}
 RUN_NAME=${RUN_NAME:-$(basename "$CONFIG" .toml)}
 BRANCH=${BRANCH:-main}
 MAX_STEPS=${MAX_STEPS:-}
+LATENTS=${LATENTS:-}   # e.g. 1216x896: also unpack $INPUT/latents-<size>.tar
 
 echo "$PBS_JOBID ($RUN_NAME) is running on node $(hostname -f) in a scratch directory ${SCRATCHDIR:-}" >> "$PERSIST/jobs_info.txt"
 
@@ -56,6 +57,9 @@ uv sync --locked --extra train --quiet || { echo >&2 "uv sync ended badly (with 
 
 # --- Data: the tar holds data/snapshots/<id>/ (manifest, images, captions, latents)
 tar -xf "$INPUT/mtggen-data.tar" -C "$WORK" || { echo >&2 "Unpacking the data failed!"; exit 5; }
+if [ -n "$LATENTS" ]; then
+    tar -xf "$INPUT/latents-$LATENTS.tar" -C "$WORK" || { echo >&2 "Unpacking latents-$LATENTS.tar failed!"; exit 5; }
+fi
 
 # --- New run, or resume: bring back the run folder with only its latest checkpoint
 ARGS=(--config "$CONFIG" --run_name "$RUN_NAME")
