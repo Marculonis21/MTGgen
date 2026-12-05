@@ -13,8 +13,8 @@ lr = 1e-4
 warmup_steps = 200
 batch_size = 16
 grad_accum = 1
-max_hours = 7
-gradient_checkpointing = false
+max_hours = 8
+gradient_checkpointing = true    # off runs out of memory at batch_size 16 on an A40
 num_workers = 6
 
 [flow]

@@ -2,7 +2,7 @@
 
 #PBS -N mtggen-train
 #PBS -l select=1:ncpus=8:ngpus=1:gpu_cap=sm_80:mem=64gb:gpu_mem=40gb:scratch_local=100gb
-#PBS -l walltime=8:00:00
+#PBS -l walltime=9:00:00
 
 set -uo pipefail
 
