@@ -16,7 +16,7 @@ t5_max_tokens = 256
 rank = 64
 lr = 1e-4
 warmup_steps = 200
-batch_size = 4           # 4x the tokens per image of the 608x448 run; not yet known to fit
+batch_size = 4           # same tokens per batch as the 608x448 run at 16; fits on an A40 (~0.85 Artworks/s)
 grad_accum = 1
 max_hours = 7.5
 gradient_checkpointing = true
@@ -37,7 +37,7 @@ t5_long = 0.50           # T5 gets the long caption, otherwise the short one
 [outputs]
 log_every = 20
 checkpoint_every = 1000
-sample_every = 1000      # a Large grid at this size takes ~12-15 min
+sample_every = 1000      # a Large grid at this size takes ~5 min
 sample_steps = 28
 guidance = 3.5
 prep_batch_size = 2      # 8 runs out of memory: Large's models take ~27 GB before the fp32 VAE
