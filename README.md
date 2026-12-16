@@ -125,6 +125,74 @@ Shows each artwork next to the captions of every run in `data/snapshots/<id>/cap
 and without the hint as separate columns. Copy runs from the cluster into that folder and restart
 the viewer to see them.
 
+## Training
+
+All runs so far are LoRAs (rank 64 on the attention projections, lr 1e-4, rectified flow), trained on
+the 51,439 captioned artworks with the setup in `docs/training-spec.md`. Each run's config is in
+`configs/`, and every job runs on one GPU on MetaCentrum (`jobs/train.sh`).
+
+| Run | Base model | Size | Batch | Trained to | Epochs | Speed (Artworks/s) |
+|---|---|---|---|---|---|---|
+| `lora-r64` | SD3.5 Medium | 608×448 | 16 | step 11,916 | 3.7 | 6.8 |
+| `lora-large-r64` | SD3.5 Large | 608×448 | 16 | step ~13,800 | 4.3 | 3.0 |
+| `lora-large-2x-r64` | SD3.5 Large | 1216×896 (art upscaled 2×) | 4 | step ~8,650 | 0.68 | 0.85 |
+
+### Results
+
+- **Medium.** The look turns painterly and MTG-like within 500 steps, then stops improving after
+  about 5,500 steps (1.7 epochs). Faces often break: at 608×448 a face covers only a few 16-px
+  patches.
+- **Large, 608×448.** Base Large at this size, far below its ~1 MP training size, crops its
+  subjects and looks glossy and oversaturated. Training fixes both within 500 steps. Faces are
+  clearly better than Medium's. A print-scan grain appears around step 1,000–1,500 and later
+  settles into a finer canvas texture. There is no clear gain after about 7,500 steps
+  (2.4 epochs). **This is the best model so far.**
+- **Large, 2× (1216×896).** Base Large at its native size gives the best step-0 grid of all
+  runs: whole, well-framed subjects, clean faces and fine detail. Training then moves it toward
+  soft, halftone, 90s-scan looking art, and some samples fall apart. The upscaled training images
+  carry no new detail, so the model learns their blur and the scans' grain instead.
+- **Rendered text.** All runs sometimes draw text: signatures, card names ("Thraggtusk",
+  "Gloommlen Bog"), and even the prompt's own fields ("Name : Emberwing Sentel" followed by a type
+  line). The `Name: …; Type: …` prompt format reads like a label to print. Candidate fixes: a
+  plain-sentence prompt format, higher name dropout, and a negative prompt at generation time.
+- **The loss says little.** It stays flat at about 0.235 while the samples change a lot, so runs
+  are compared on the sample grids, at equal epochs when the batch sizes differ.
+
+### Next: two-pass generation
+
+Higher-resolution art without training on upscaled images, using the LoRAs already trained:
+
+1. **Compose at 608×448.** Generate with SD3.5 Large and the `lora-large-r64` LoRA, which gets
+   composition, colors and the MTG style right.
+2. **Refine at 1216×896.** Upscale the result 2× (Lanczos), encode it with the VAE, add noise
+   partway (img2img `strength` around 0.35–0.45) and denoise the remaining steps with SD3.5 Large
+   at its native size. The partial noise keeps the composition, and the model redraws faces,
+   edges and texture from its own knowledge of 1 MP images.
+
+How strongly to apply a LoRA in the refine pass is an open question, to be settled on a grid
+with fixed seeds and the same pass-1 images:
+
+- **No LoRA:** the crispest detail, but Large's glossy finish over a painted composition.
+- **`lora-large-r64` at 0.5, 0.7 and 1.0:** keeps the MTG style. Higher weights also bring its
+  grain and its pull toward text.
+- **`lora-large-2x-r64` at about 0.4:** the only LoRA that has seen 1216×896. It is too soft at
+  full weight, but may add MTG character at a low one.
+
+### Option: full fine-tune
+
+A full fine-tune trains all of the transformer's weights, not a rank-64 adapter. That gives the
+model more room to learn the style and fix faces, but it also costs much more memory, and with
+51k images it forgets more of the base model, so it needs a lower learning rate (about 1e-5).
+Standard AdamW training needs about 16 bytes per parameter for the weights, gradients and
+optimizer state, before activations:
+
+| Base model | Parameters | AdamW | With 8-bit Adam | Fits on |
+|---|---|---|---|---|
+| SD3.5 Medium | 2.5B | ~40 GB | ~25 GB | one 48–80 GB GPU (8-bit Adam, gradient checkpointing) |
+| SD3.5 Large | 8B | ~130 GB | ~80 GB | several GPUs, with the state sharded (FSDP / DeepSpeed ZeRO-3) |
+
+Medium is the realistic candidate on one GPU. Large needs a multi-GPU job.
+
 ## Hosting requirements
 
 The model is fine-tuned from Stable Diffusion 3.5 Medium, which is under the
