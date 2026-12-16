@@ -1,0 +1,235 @@
+"""The generate stage: compare LoRA checkpoints and test two-pass generation (README, "Training").
+
+    mtggen-generate --config configs/lora-large-r64.toml --out_name compare \\
+        --loras none <run>/checkpoints/step-0007500 <run>/checkpoints/step-0010500
+    mtggen-generate --config configs/lora-large-r64.toml --out_name refine \\
+        --loras <run>/checkpoints/step-0007500 \\
+        --refine none <run>/checkpoints/step-0007500@0.5 --refine_strength 0.35 0.45
+
+A LoRA is written PATH or PATH@SCALE (scale 1 by default); "none" is the base model.
+
+Pass 1 renders the fixed sample prompts once per --loras entry, with the training grids' seeds
+and settings, so a checkpoint's grid is comparable to the one from its run. With --type and
+--color (and optionally --name, --caption) it renders that card --count times instead. Pass 2 (--refine)
+upscales those images 2x and partly redraws them (img2img), once per --refine entry and strength.
+
+Outputs in `data/generated/<out_name>/`: settings.json and one grid per variant,
+`<lora>.png` and `<lora>__<refine lora>__s<strength>.png`.
+"""
+
+import argparse
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import torch
+from PIL import Image
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
+from transformers import T5Tokenizer
+
+from mtggen import data, prompts, train_config
+from mtggen.fetch import PROJECT_ROOT, SNAPSHOT_DIR
+from mtggen.stats import latest_snapshot
+from mtggen.train import Models, grid, load_sample_prompts
+from mtggen.train_config import TrainConfig
+
+GENERATED_DIR = PROJECT_ROOT / "data" / "generated"
+LORA_FILE = "pytorch_lora_weights.safetensors"  # what save_lora_weights writes in a checkpoint
+UPSCALE = 2
+
+
+class Lora(NamedTuple):
+    path: Path | None  # None = the base model
+    scale: float
+
+    @property
+    def label(self) -> str:
+        """runs/lora-large-r64/checkpoints/step-0007500 at 0.5 -> lora-large-r64-step-0007500@0.5"""
+        if self.path is None: return "none"
+        return f"{self.path.parent.parent.name}-{self.path.name}@{self.scale:g}"
+
+
+def parse_lora(value: str) -> Lora:
+    if value == "none": return Lora(None, 0.0)
+    path, _, scale = value.partition("@")
+    checkpoint = Path(path).resolve()
+    if not (checkpoint / LORA_FILE).exists():
+        raise argparse.ArgumentTypeError(f"no {LORA_FILE} in {checkpoint}")
+    try:
+        return Lora(checkpoint, float(scale or 1.0))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"bad LoRA scale in {value!r}") from None
+
+
+def parse_strength(value: str) -> float:
+    strength = float(value)
+    if not 0 < strength <= 1: raise argparse.ArgumentTypeError("a strength is in (0, 1]")
+    return strength
+
+
+class Generator:
+    """SD3.5 with every needed LoRA loaded once; each call picks the LoRA it uses."""
+
+    def __init__(self, cfg: TrainConfig, loras: Sequence[Lora], negative: str | None) -> None:
+        self.cfg = cfg
+        self.negative = negative
+        self.device = torch.device("cuda")
+
+        models = Models(cfg.model, self.device, torch.bfloat16, cfg.t5_max_tokens)
+        self.transformer = models.transformer.eval()
+        # Two recipes over the same loaded models, so they share the weights and the active LoRA.
+        self.text2img = models.pipeline(self.transformer)
+        self.img2img = models.img2img_pipeline(self.transformer)
+
+        paths = dict.fromkeys(lora.path for lora in loras if lora.path)
+        self.adapters = {path: f"lora{i}" for i, path in enumerate(paths)}
+        for path, name in self.adapters.items():
+            self.text2img.load_lora_weights(str(path), weight_name=LORA_FILE, adapter_name=name)
+
+    def run(self, pipe: Any, lora: Lora, p: prompts.EncoderPrompts, seed: int,
+            **kwargs: Any) -> Image.Image:
+        # Switch the shared transformer to this LoRA (nothing is reloaded).
+        if lora.path is None:
+            self.transformer.disable_lora()
+        else:
+            self.transformer.enable_lora()
+            self.transformer.set_adapters(self.adapters[lora.path], lora.scale)
+
+        generator = torch.Generator(self.device).manual_seed(seed)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            result = pipe(prompt=p.clip_l, prompt_2=p.clip_g, prompt_3=p.t5,
+                          negative_prompt=self.negative,
+                          num_inference_steps=self.cfg.outputs.sample_steps,
+                          guidance_scale=self.cfg.outputs.guidance,
+                          max_sequence_length=self.cfg.t5_max_tokens,
+                          generator=generator, **kwargs)
+        image: Image.Image = result.images[0]
+        return image
+
+    def compose(self, lora: Lora, p: prompts.EncoderPrompts, seed: int) -> Image.Image:
+        """Pass 1: text to image at the training size."""
+        width, height = self.cfg.size
+        return self.run(self.text2img, lora, p, seed, width=width, height=height)
+
+    def refine(self, image: Image.Image, lora: Lora, p: prompts.EncoderPrompts, seed: int,
+               strength: float) -> Image.Image:
+        """Pass 2: upscale, add noise up to `strength`, denoise the remaining steps."""
+        u_width, u_height = image.width * UPSCALE, image.height * UPSCALE
+        upscaled = image.resize((u_width, u_height), Image.Resampling.LANCZOS)
+        return self.run(self.img2img, lora, p, seed, image=upscaled, strength=strength,
+                        width=u_width, height=u_height)
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Render the fixed sample prompts with one or more LoRA checkpoints, "
+                    "optionally refined at 2x size. A LoRA is PATH, PATH@SCALE or none.")
+    p.add_argument("--config", type=Path, required=True,
+                   help="Training config to take the model, size, seed, steps and guidance from.")
+    p.add_argument("--out_name", type=str, required=True,
+                   help="Output folder data/generated/<out_name>/.")
+    p.add_argument("--loras", type=parse_lora, nargs="+", required=True, metavar="LORA",
+                   help="Pass 1: checkpoint folders to compare.")
+    p.add_argument("--refine", type=parse_lora, nargs="+", default=[], metavar="LORA",
+                   help="Pass 2: LoRAs to refine every pass-1 image with (default: no pass 2).")
+    p.add_argument("--refine_strength", type=parse_strength, nargs="+", default=[0.4],
+                   help="Pass 2: how much is redrawn, 0-1 (default: 0.4).")
+    p.add_argument("--negative", type=str, default=None,
+                   help='Negative prompt, e.g. "text, letters, signature, watermark".')
+    p.add_argument("--type", type=str, default=None,
+                   help='Render this card instead of the fixed sample prompts, e.g. "Land". '
+                        "Needs --color.")
+    p.add_argument("--color", type=str, default=None,
+                   help="The card's colors as WUBRG letters, e.g. WU, or C for colorless. "
+                        "Needs --type.")
+    p.add_argument("--name", type=str, default=None, help="The card's name (optional).")
+    p.add_argument("--caption", type=str, default=None,
+                   help="Description of the card's art (optional).")
+    p.add_argument("--count", type=int, default=4,
+                   help="Images of the --type card, one seed each (default: 4).")
+    p.add_argument("--snapshot_id", type=str, default=None,
+                   help="Snapshot the sample prompts' cards come from (default: newest local).")
+    args = p.parse_args(argv)
+    custom = any(v is not None for v in (args.type, args.color, args.name, args.caption))
+    if custom and not (args.type and args.color):
+        p.error("a custom card needs both --type and --color")
+    if args.color:
+        args.color = args.color.upper()
+        if args.color != "C" and set(args.color) - set(prompts.COLOR_NAMES):
+            p.error("--color takes the letters W, U, B, R and G, or C alone for colorless")
+    if args.count < 1: p.error("--count must be at least 1")
+    return args
+
+
+def check_t5_length(cfg: TrainConfig, prompt: str) -> None:
+    """Stop if T5 would cut the prompt. Loads only the tokenizer, so it fails before the models."""
+    tokenizer: Any = T5Tokenizer.from_pretrained(cfg.model, subfolder="tokenizer_3")
+    tokens = len(tokenizer(prompt).input_ids)
+    if tokens > cfg.t5_max_tokens:
+        raise SystemExit(f"generate: the prompt is {tokens} T5 tokens, the limit is "
+                         f"{cfg.t5_max_tokens}. Shorten --caption.")
+
+
+def generate(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
+    cfg = train_config.load(args.config)
+    out = GENERATED_DIR / args.out_name
+    if out.exists():
+        raise SystemExit(f"generate: {out} already exists. Choose another --out_name.")
+
+    if args.type:
+        card = prompts.generation_prompts(args.type, prompts.color_text(args.color),
+                                          args.name, args.caption)
+        check_t5_length(cfg, card.t5)
+        sample_prompts = [card] * args.count
+    else:
+        args.snapshot_id = args.snapshot_id or latest_snapshot()  # recorded in settings.json
+        snapshot = SNAPSHOT_DIR / args.snapshot_id
+        records = data.with_captions(data.training_records(data.load_manifest(snapshot)),
+                                     data.load_captions(snapshot, cfg.captions))
+        sample_prompts, _ = load_sample_prompts(records)
+
+    generator = Generator(cfg, [*args.loras, *args.refine], args.negative)
+
+    out.mkdir(parents=True)
+    settings = {**vars(args), "loras": [lora.label for lora in args.loras],
+                "refine": [lora.label for lora in args.refine]}
+    (out / "settings.json").write_text(json.dumps(settings, indent=1, default=str))
+
+    progress = Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        TimeRemainingColumn(),
+    )
+    with progress:
+        for lora in args.loras:
+            composed = [
+                generator.compose(lora, p, cfg.seed + i)
+                for i, p in enumerate(progress.track(sample_prompts, description=lora.label))
+            ]
+            grid(composed).save(out / f"{lora.label}.png")
+
+            for refine in args.refine:
+                for strength in args.refine_strength:
+                    name = f"{lora.label}__{refine.label}__s{strength:g}"
+                    refined = [
+                        generator.refine(composed[i], refine, p, cfg.seed + i, strength)
+                        for i, p in enumerate(progress.track(sample_prompts, description=name))
+                    ]
+                    grid(refined).save(out / f"{name}.png")
+
+    print(f"generate: done -> {out}", flush=True)
+
+
+if __name__ == "__main__":
+    generate()

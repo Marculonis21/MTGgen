@@ -36,6 +36,7 @@ from diffusers import (
     AutoencoderKL,
     FlowMatchEulerDiscreteScheduler,
     SD3Transformer2DModel,
+    StableDiffusion3Img2ImgPipeline,
     StableDiffusion3Pipeline,
 )
 from diffusers.optimization import get_scheduler
@@ -133,6 +134,13 @@ class Models:
             text_encoder_2=self.clip_g, tokenizer_2=self.tok_g,
             text_encoder_3=self.t5, tokenizer_3=self.tok_t5,
         )
+        pipe.set_progress_bar_config(disable=True)
+        return pipe
+
+    def img2img_pipeline(self, transformer: Any) -> Any:
+        """Image-to-image with the same loaded models as `pipeline`; nothing is copied."""
+        pipe: Any = StableDiffusion3Img2ImgPipeline(  # type: ignore[no-untyped-call]
+            **self.pipeline(transformer).components)
         pipe.set_progress_bar_config(disable=True)
         return pipe
 
@@ -242,7 +250,7 @@ def load_sample_prompts(
 
         encoder_prompts.append(prompts.generation_prompts(fields["type_line"], 
                                                           prompts.color_text(fields["color"]), 
-                                                          fields["name"], 
+                                                          fields["name"],
                                                           short, 
                                                           long))
         sources.append(record)

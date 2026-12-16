@@ -27,6 +27,7 @@ mtggen-fetch = "mtggen.fetch:fetch"
 mtggen-stats = "mtggen.stats:stats"
 mtggen-caption = "mtggen.caption:caption"
 mtggen-train = "mtggen.train:train"
+mtggen-generate = "mtggen.generate:generate"
 mtggen-view-caption = "viewer.captions:main"
 
 [build-system]
