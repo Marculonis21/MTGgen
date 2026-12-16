@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mtggen sample view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Served by `mtggen-view-samples` (samples.py), which cuts the tiles out of the grids. -->
+<style>
+  /* Gruvbox dark, as in captions.html. Each shown variant gets its own hue. */
+  :root {
+    --bg: #1d2021; --bg0: #282828; --bg1: #3c3836; --bg2: #504945;
+    --fg: #ebdbb2; --fg4: #a89984; --gray: #928374; --err: #fb4934; --focus: #83a598;
+    --mono: "JetBrains Mono", "Iosevka", "Fira Code", "Cascadia Code", ui-monospace,
+            "DejaVu Sans Mono", monospace;
+    --read: "Charter", "Bitstream Charter", "Iowan Old Style", "Source Serif 4", "Noto Serif",
+            "DejaVu Serif", Georgia, serif;
+    /* The zoom, shared by every image: scale, and offset as a fraction of the frame. */
+    --s: 1; --tx: 0; --ty: 0;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px/1.5 var(--mono); padding-bottom: 32px; }
+  .hidden { display: none !important; }
+  :focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+
+  .bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+         padding: 8px 16px; background: var(--bg0); border-bottom: 1px solid var(--bg2); }
+  .bar h1 { font-size: 13px; font-weight: 700; margin: 0 8px 0 0; }
+  .bar label { color: var(--fg4); display: flex; align-items: center; gap: 6px; }
+  select { font: inherit; color: var(--fg); background: var(--bg1); border: 1px solid var(--bg2);
+           border-radius: 2px; padding: 2px 6px; max-width: 60ch; }
+  .bar button { font: inherit; color: var(--fg); background: var(--bg1); border: 1px solid var(--bg2);
+                border-radius: 2px; padding: 2px 8px; cursor: pointer; }
+  .bar button:hover { background: var(--bg2); }
+
+  /* Runs: one row each, with a checkbox per variant. */
+  details { padding: 10px 16px 0; }
+  summary { cursor: pointer; color: var(--fg4); width: fit-content; }
+  .run { display: grid; grid-template-columns: 22ch 1fr; gap: 14px; padding: 5px 0;
+         border-bottom: 1px solid var(--bg1); }
+  .run button { font: inherit; font-weight: 700; color: var(--fg); background: none; border: 0;
+                padding: 0; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .run button:hover { text-decoration: underline; }
+  .run .negative { color: var(--gray); overflow-wrap: anywhere; }
+  .choices { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+  .choices label { display: flex; align-items: center; gap: 6px; color: var(--gray); cursor: pointer; }
+  .choices label.on { color: var(--hue); }
+  .choices input { accent-color: var(--fg4); margin: 0; }
+
+  /* The prompt on the left, one column per shown variant on the right. */
+  main { padding: 14px 16px; }
+  .sample { display: grid; grid-template-columns: 260px 1fr; gap: 18px; align-items: start; }
+  .prompt { position: sticky; top: 10px; }
+  .prompt .name { font-size: 15px; font-weight: 700; }
+  .prompt dl { display: grid; grid-template-columns: auto 1fr; gap: 0 12px; margin: 6px 0 0; }
+  .prompt dt { color: var(--gray); }
+  .prompt dd { margin: 0; color: var(--fg4); overflow-wrap: anywhere; }
+  .prompt .head { color: var(--gray); margin-top: 12px; }
+  .prompt p { font: 15px/1.5 var(--read); margin: 2px 0 0; }
+
+  .variants { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+  .variant { background: var(--bg0); border-top: 2px solid var(--hue); min-width: 0; }
+  .variant h2 { margin: 0; padding: 6px 10px; font-size: 13px; color: var(--hue); overflow-wrap: anywhere; }
+  .variant h2 span { color: var(--gray); font-weight: 400; }
+
+  .frame { position: relative; overflow: hidden; aspect-ratio: 608 / 448; background: var(--bg0);
+           cursor: zoom-in; touch-action: none; user-select: none; }
+  .frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+               transform-origin: 0 0;
+               transform: translate(calc(var(--tx) * 100%), calc(var(--ty) * 100%)) scale(var(--s)); }
+  .zoomed .frame { cursor: grab; }
+  .missing { color: var(--gray); padding: 12px; }
+  .empty { color: var(--fg4); padding: 40px 0; max-width: 70ch; }
+
+  /* Large view: the shown variants stacked in one frame, one of them visible. */
+  #large { position: fixed; inset: 0 0 24px; background: var(--bg); display: flex;
+           flex-direction: column; align-items: center; }
+  #large h2 { margin: 0; height: 32px; line-height: 32px; font-size: 13px; color: var(--hue); }
+  #large .frame { width: min(100vw, calc((100vh - 56px) * 608 / 448)); cursor: zoom-out; }
+  #large .frame > :not(.on) { visibility: hidden; }
+  .zoomed #large .frame { cursor: grab; }
+
+  .statusline { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center;
+                height: 24px; background: var(--bg1); color: var(--fg4); white-space: nowrap; overflow: hidden; }
+  .statusline > span { padding: 0 12px; }
+  .statusline .pos { background: var(--fg4); color: var(--bg0); font-weight: 700; height: 100%;
+                     display: flex; align-items: center; font-variant-numeric: tabular-nums; }
+  .statusline .msg { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .statusline .msg.err { color: var(--err); }
+  .statusline kbd { font: inherit; color: var(--fg); }
+
+  @media (max-width: 860px) {
+    .sample { grid-template-columns: 1fr; }
+    .prompt { position: static; }
+    .variants { grid-template-columns: 1fr; }
+    .statusline .keys { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>mtggen sample view</h1>
+  <label>prompts <select id="set"></select></label>
+  <button id="clear" type="button" title="Untick every variant (c)">clear selection</button>
+</header>
+
+<details id="runs" open class="hidden">
+  <summary id="runs-title"></summary>
+  <div id="runs-body"></div>
+</details>
+
+<main id="view"></main>
+<div id="large" class="hidden"></div>
+
+<footer class="statusline">
+  <span class="pos" id="pos">0/0</span>
+  <span class="msg" id="msg">loading</span>
+  <span class="keys"><kbd>←</kbd> <kbd>→</kbd> move&ensp;<kbd>click</kbd> large&ensp;<kbd>1</kbd>–<kbd>9</kbd> <kbd>↑</kbd> <kbd>↓</kbd> flip&ensp;<kbd>z</kbd> zoom, then wheel and drag&ensp;<kbd>c</kbd> clear&ensp;<kbd>Esc</kbd> back</span>
+</footer>
+
+<script>
+"use strict";
+
+const HUES = ["#8ec07c", "#83a598", "#d3869b", "#fabd2f", "#689d6a", "#458588", "#b16286", "#d79921"];
+const START_SHOWN = 4;  // variants of the newest run ticked at first
+const KEY_ZOOM = 3, MAX_ZOOM = 10;
+
+const state = {
+  sets: [],
+  set: null,
+  shown: new Set(),          // variant keys ticked in the run list
+  tile: 0,
+  large: null,               // index into shown() of the variant in the large view
+  zoom: { s: 1, x: 0, y: 0 },
+  pointer: null,             // last position over an image, as a fraction of its frame
+};
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+function say(text, isError = false) {
+  $("msg").textContent = text;
+  $("msg").classList.toggle("err", isError);
+}
+
+const variants = () => state.set.runs.flatMap((r) => r.variants);
+const shown = () => variants().filter((v) => state.shown.has(v.key));
+const hue = (i) => HUES[i % HUES.length];
+const modulo = (n, m) => ((n % m) + m) % m;
+
+// ---------- prompt sets and runs ----------
+
+function openSet(set, keys = [], tile = 0) {
+  state.set = set;
+  $("set").value = set.key;
+  const known = new Set(variants().map((v) => v.key));
+  const wanted = keys.filter((k) => known.has(k));
+  const start = set.runs[0].variants.filter((v) => !v.key.endsWith("/reference"));
+  state.shown = new Set(wanted.length ? wanted : start.slice(0, START_SHOWN).map((v) => v.key));
+  state.tile = Math.min(Math.max(tile, 0), set.prompts.length - 1);
+  state.large = null;
+  resetZoom();
+  render();
+}
+
+function renderRuns() {
+  const order = shown();
+  $("runs").classList.remove("hidden");
+  $("runs-title").textContent = `${order.length} of ${variants().length} variants shown, from ${state.set.runs.length} runs`;
+  $("runs-body").replaceChildren(...state.set.runs.map((run) => {
+    const keys = run.variants.map((v) => v.key);
+    const name = el("button", { type: "button", textContent: run.name, title: "Show or hide the whole run" });
+    name.addEventListener("click", () => {
+      const any = keys.some((k) => state.shown.has(k));
+      keys.forEach((k) => (any ? state.shown.delete(k) : state.shown.add(k)));
+      render();
+    });
+    const choices = run.variants.map((v) => {
+      const on = state.shown.has(v.key);
+      const box = el("input", { type: "checkbox", checked: on });
+      box.addEventListener("change", () => {
+        box.checked ? state.shown.add(v.key) : state.shown.delete(v.key);
+        render();
+      });
+      const choice = el("label", { className: on ? "on" : "" }, box, v.label);
+      if (on) choice.style.setProperty("--hue", hue(order.indexOf(v)));
+      return choice;
+    });
+    return el("div", { className: "run" },
+      el("div", {}, name,
+        run.negative ? el("div", { className: "negative", textContent: `negative: ${run.negative}` }) : null),
+      el("div", { className: "choices" }, ...choices));
+  }));
+}
+
+// ---------- the pictures ----------
+
+function picture(v) {
+  const query = new URLSearchParams({ variant: v.key, tile: state.tile });
+  const img = el("img", { alt: v.label, draggable: false, src: `/tile?${query}` });
+  img.addEventListener("error", () => {
+    const note = el("div", { className: `missing ${img.className}`, textContent: "No image for this prompt." });
+    img.replaceWith(note);
+  });
+  return img;
+}
+
+function renderPrompt() {
+  const p = state.set.prompts[state.tile];
+  const fact = (term, value) => (value ? [el("dt", { textContent: term }), el("dd", { textContent: value })] : []);
+  const caption = (kind, text) => (text
+    ? [el("div", { className: "head", textContent: kind }), el("p", { textContent: text })] : []);
+  return el("div", { className: "prompt" },
+    el("div", { className: "name", textContent: p.name ?? "(no name)" }),
+    el("dl", {}, ...fact("type", p.type), ...fact("color", p.color), ...fact("kind", p.kind)),
+    ...caption("short caption", p.short), ...caption("long caption", p.long),
+    p.short || p.long ? null : el("div", { className: "head", textContent: "no caption, metadata only" }));
+}
+
+function render() {
+  const order = shown();
+  if (state.large !== null && state.large >= order.length) state.large = null;
+  renderRuns();
+  $("pos").textContent = `${state.tile + 1}/${state.set.prompts.length}`;
+  say(state.set.prompts[state.tile].name ?? state.set.title);
+
+  const columns = order.map((v, i) => {
+    const frame = el("div", { className: "frame" }, picture(v));
+    frame.dataset.index = i;
+    const column = el("section", { className: "variant" },
+      el("h2", {}, i < 9 ? el("span", { textContent: `${i + 1} ` }) : null, v.label,
+        el("span", { textContent: `  ${v.run}` })),
+      frame);
+    column.style.setProperty("--hue", hue(i));
+    return column;
+  });
+  $("view").replaceChildren(el("div", { className: "sample" }, renderPrompt(),
+    order.length ? el("div", { className: "variants" }, ...columns)
+                 : el("div", { className: "empty", textContent: "Nothing is ticked. Tick a variant in the list above." })));
+  renderLarge();
+  syncUrl();
+}
+
+/* Every shown variant is loaded into the frame, so flipping between them is instant. */
+function renderLarge() {
+  $("large").classList.toggle("hidden", state.large === null);
+  if (state.large === null) { $("large").replaceChildren(); return; }
+  $("large").replaceChildren(el("h2"), el("div", { className: "frame" }, ...shown().map(picture)));
+  flip(state.large);
+}
+
+function flip(index) {
+  const order = shown();
+  if (index < 0 || index >= order.length) return;
+  state.large = index;
+  [...$("large").querySelector(".frame").children].forEach((c, i) => c.classList.toggle("on", i === index));
+  const title = $("large").querySelector("h2");
+  title.textContent = `${index + 1}  ${order[index].label}  (${order[index].run})`;
+  title.style.setProperty("--hue", hue(index));
+}
+
+function clearShown() {
+  if (!state.set) return;
+  state.shown.clear();
+  render();
+}
+
+function go(delta) {
+  state.tile = modulo(state.tile + delta, state.set.prompts.length);
+  resetZoom();
+  render();
+}
+
+function syncUrl() {
+  const params = new URLSearchParams({ set: state.set.key, tile: state.tile });
+  state.shown.forEach((k) => params.append("show", k));
+  history.replaceState(null, "", `?${params}`);
+}
+
+// ---------- zoom, linked through the CSS variables ----------
+
+function setZoom(s, x, y) {
+  const clamp = (t) => Math.min(0, Math.max(1 - s, t));
+  state.zoom = { s, x: clamp(x), y: clamp(y) };
+  const root = document.documentElement;
+  root.style.setProperty("--s", s);
+  root.style.setProperty("--tx", state.zoom.x);
+  root.style.setProperty("--ty", state.zoom.y);
+  root.classList.toggle("zoomed", s > 1);
+}
+
+const resetZoom = () => setZoom(1, 0, 0);
+
+/* Change the scale and keep the point under the pointer where it is. */
+function zoomAt(point, scale) {
+  const { s, x, y } = state.zoom;
+  const next = Math.min(MAX_ZOOM, Math.max(1, scale));
+  setZoom(next, point.x - (point.x - x) * next / s, point.y - (point.y - y) * next / s);
+}
+
+function pointIn(frame, e) {
+  const box = frame.getBoundingClientRect();
+  return { x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height };
+}
+
+let drag = null;
+
+document.addEventListener("pointerdown", (e) => {
+  const frame = e.target.closest(".frame");
+  if (!frame || e.button !== 0) return;
+  drag = { frame, start: pointIn(frame, e), from: state.zoom, x: e.clientX, y: e.clientY, moved: false };
+});
+
+document.addEventListener("pointermove", (e) => {
+  const frame = e.target.closest?.(".frame");
+  state.pointer = frame ? pointIn(frame, e) : null;
+  if (!drag) return;
+  if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
+  if (!drag.moved || drag.from.s === 1) return;
+  const now = pointIn(drag.frame, e);
+  setZoom(drag.from.s, drag.from.x + now.x - drag.start.x, drag.from.y + now.y - drag.start.y);
+});
+
+document.addEventListener("pointerup", () => {
+  if (drag && !drag.moved) {  // a click: open the large view, or close it
+    state.large = state.large === null ? Number(drag.frame.dataset.index) : null;
+    renderLarge();
+  }
+  drag = null;
+});
+document.addEventListener("pointercancel", () => { drag = null; });
+
+document.addEventListener("wheel", (e) => {
+  const frame = e.target.closest(".frame");
+  // Side by side, the wheel scrolls the page until z has zoomed in.
+  if (!frame || (state.large === null && state.zoom.s === 1)) return;
+  e.preventDefault();
+  zoomAt(pointIn(frame, e), state.zoom.s * Math.exp(-e.deltaY * 0.002));
+}, { passive: false });
+
+// ---------- wiring ----------
+
+document.addEventListener("keydown", (e) => {
+  if (!state.set || e.target.matches("select") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const count = shown().length;
+  if (e.key === "ArrowLeft") go(-1);
+  else if (e.key === "ArrowRight") go(1);
+  else if (e.key === "c") clearShown();
+  else if (e.key === "z") {
+    if (state.zoom.s > 1) resetZoom();
+    else zoomAt(state.pointer ?? { x: 0.5, y: 0.5 }, KEY_ZOOM);
+  } else if (e.key === "Escape") {
+    if (state.large !== null) { state.large = null; renderLarge(); }
+    else resetZoom();
+  } else if (/^[1-9]$/.test(e.key) && Number(e.key) <= count) {
+    if (state.large === null) { state.large = Number(e.key) - 1; renderLarge(); }
+    else flip(Number(e.key) - 1);
+  } else if (state.large !== null && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    flip(modulo(state.large + (e.key === "ArrowDown" ? 1 : -1), count));
+  }
+});
+
+$("clear").addEventListener("click", clearShown);
+
+$("set").addEventListener("change", () => {
+  openSet(state.sets.find((s) => s.key === $("set").value));
+  $("set").blur();  // so the arrow keys move between prompts again
+});
+
+(async () => {
+  const response = await fetch("/api/sets");
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  state.sets = body.sets;
+  if (!state.sets.length) {
+    say(body.folder);
+    $("view").replaceChildren(el("div", { className: "empty",
+      textContent: `No grids in ${body.folder}. Copy a run's folder of PNG grids there and reload.` }));
+    return;
+  }
+  $("set").replaceChildren(...state.sets.map((s) => el("option", { value: s.key, textContent: s.title })));
+  const url = new URLSearchParams(location.search);
+  openSet(state.sets.find((s) => s.key === url.get("set")) ?? state.sets[0],
+          url.getAll("show"), Number(url.get("tile")) || 0);
+})().catch((error) => say(`error: ${error.message}`, true));
+</script>
+</body>
+</html>

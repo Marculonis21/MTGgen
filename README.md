@@ -3,6 +3,11 @@
 Machine Learning service study for generating custom MTG card art using
 flow/diffusion models.
 
+![Four generated artworks for invented cards](docs/pics/showcase.jpg)
+
+*Generated art for four invented cards: Emberwing Sentinel, Mossgrave Wanderer, Gloomfen Bog, and
+Vex, the Bone Merchant. SD3.5 Large with our LoRA, in [two passes](#generation).*
+
 ## Data preparation
 
 Artwork comes from Scryfall's `unique_artwork` bulk export, one `art_crop` image per
@@ -121,6 +126,8 @@ say "planeswalker"; those are filtered out when the training set is built.
 uv run mtggen-view-caption --snapshot_id <id>   # opens http://127.0.0.1:8000
 ```
 
+![The caption viewer: one artwork next to the captions of four runs](docs/pics/caption_viewer.png)
+
 Shows each artwork next to the captions of every run in `data/snapshots/<id>/captions/`, with
 and without the hint as separate columns. Copy runs from the cluster into that folder and restart
 the viewer to see them.
@@ -158,26 +165,6 @@ the 51,439 captioned artworks with the setup in `docs/training-spec.md`. Each ru
 - **The loss says little.** It stays flat at about 0.235 while the samples change a lot, so runs
   are compared on the sample grids, at equal epochs when the batch sizes differ.
 
-### Next: two-pass generation
-
-Higher-resolution art without training on upscaled images, using the LoRAs already trained:
-
-1. **Compose at 608×448.** Generate with SD3.5 Large and the `lora-large-r64` LoRA, which gets
-   composition, colors and the MTG style right.
-2. **Refine at 1216×896.** Upscale the result 2× (Lanczos), encode it with the VAE, add noise
-   partway (img2img `strength` around 0.35–0.45) and denoise the remaining steps with SD3.5 Large
-   at its native size. The partial noise keeps the composition, and the model redraws faces,
-   edges and texture from its own knowledge of 1 MP images.
-
-How strongly to apply a LoRA in the refine pass is an open question, to be settled on a grid
-with fixed seeds and the same pass-1 images:
-
-- **No LoRA:** the crispest detail, but Large's glossy finish over a painted composition.
-- **`lora-large-r64` at 0.5, 0.7 and 1.0:** keeps the MTG style. Higher weights also bring its
-  grain and its pull toward text.
-- **`lora-large-2x-r64` at about 0.4:** the only LoRA that has seen 1216×896. It is too soft at
-  full weight, but may add MTG character at a low one.
-
 ### Option: full fine-tune
 
 A full fine-tune trains all of the transformer's weights, not a rank-64 adapter. That gives the
@@ -192,6 +179,91 @@ optimizer state, before activations:
 | SD3.5 Large | 8B | ~130 GB | ~80 GB | several GPUs, with the state sharded (FSDP / DeepSpeed ZeRO-3) |
 
 Medium is the realistic candidate on one GPU. Large needs a multi-GPU job.
+
+## Generation
+
+`mtggen-generate` makes higher-resolution art in two passes, without training on upscaled images.
+Both passes use the same SD3.5 Large; only the LoRA on top of it changes.
+
+```mermaid
+flowchart LR
+    P["Prompt<br/>name, type, color, caption"] --> C
+    N["Random noise"] --> C
+    C["<b>Pass 1: compose</b><br/>608×448, all 28 steps<br/>lora-large-r64"] --> U["Upscale 2×<br/>(Lanczos)"]
+    U --> A["Add noise<br/>up to the refine strength"]
+    A --> R["<b>Pass 2: refine</b><br/>1216×896, remaining steps<br/>2× LoRA or none"]
+    P --> R
+    R --> I["Artwork<br/>1216×896"]
+```
+
+1. **Compose.** The LoRA gets composition, colors and the MTG style right at the size it was
+   trained on.
+2. **Refine.** The partial noise keeps the composition, and Large redraws faces, edges and texture
+   at its native size (img2img).
+
+Render the 16 fixed sample prompts, with the same seeds as the training grids:
+
+```
+uv run mtggen-generate --config configs/lora-large-r64.toml --out_name first \
+    --loras <run>/checkpoints/step-0008000 \
+    --refine none <2x run>/checkpoints/step-0008000@0.4 --refine_strength 0.3 0.4
+```
+
+Or your own card, with one seed per image:
+
+```
+uv run mtggen-generate --config configs/lora-large-r64.toml --out_name swamp \
+    --loras <run>/checkpoints/step-0008000 \
+    --type "Land" --color C --caption "A misty swamp at night with twisted dead trees." --count 8
+```
+
+- **LoRAs** are checkpoint folders, written `PATH` or `PATH@SCALE` (scale 1 by default). `none` is
+  the base model without a LoRA.
+- **`--loras`** are compared in pass 1. **`--refine`** and **`--refine_strength`** are the pass-2
+  variants, each applied to the same pass-1 images. Leave out `--refine` for pass 1 only.
+- **A custom card** needs `--type` and `--color` (WUBRG letters, or `C` for colorless). `--name` and
+  `--caption` are optional.
+- **`--negative`** sets a negative prompt for both passes.
+
+The output is one grid per variant in `data/generated/<out_name>/`, plus `settings.json`. It needs a
+GPU with about 40 GB of memory. `jobs/setup_interactive.sh` prepares an interactive job on MetaCentrum.
+
+### Findings so far
+
+From the 16 fixed prompts, with one seed each:
+
+- **Best settings:** `lora-large-r64` step 8,000 at scale 1, refined at strength 0.4 with either
+  `lora-large-2x-r64` (step 8,000) at 0.4 or no LoRA. The choice between those two is still open.
+- **Refining repairs faces, hands and armor.** It can also change them: at 0.4, a face may become a
+  different one.
+- **No LoRA** in the refine gives the crispest detail, but adds white specks. **The 2× LoRA** is
+  cleaner and slightly softer.
+- **A weaker LoRA in pass 1** (0.7 or 0.85) shows less canvas texture, but its results were less
+  convincing overall.
+- **Still open:** the canvas texture from pass 1 survives the refine, and some signatures appear. A
+  negative prompt has not been tested yet.
+
+### Viewing samples
+
+```
+uv run mtggen-view-samples   # opens http://127.0.0.1:8001
+```
+
+![The sample viewer: one prompt with three refine variants side by side](docs/pics/sample_viewer.png)
+
+Shows one prompt at a time, with the chosen variants side by side. Each subfolder of `samples/`
+(or `--dir`) is a run: an output folder of `mtggen-generate`, or the `samples/` folder of a training
+run. Copy runs there and reload the page to see them. Runs of a custom card are listed separately,
+since their tiles can't be compared with the fixed prompts.
+
+| Key | Action |
+|---|---|
+| `←` `→` | previous or next prompt |
+| click, `1`–`9` | open a variant large |
+| `1`–`9`, `↑` `↓` | in the large view, flip between variants in the same spot |
+| `z` | zoom every image at the same spot, then use the wheel and drag |
+| `c` | clear the selection |
+| `Esc` | leave the large view or reset the zoom |
 
 ## Hosting requirements
 

@@ -1,4 +1,4 @@
-"""The generate stage: compare LoRA checkpoints and test two-pass generation (README, "Training").
+"""The generate stage: compare LoRA checkpoints and test two-pass generation (README, "Generation").
 
     mtggen-generate --config configs/lora-large-r64.toml --out_name compare \\
         --loras none <run>/checkpoints/step-0007500 <run>/checkpoints/step-0010500
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import torch
+from diffusers.utils import logging as diffusers_logging
 from PIL import Image
 from rich.progress import (
     BarColumn,
@@ -34,6 +35,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from transformers import T5Tokenizer
+from transformers.utils import logging as transformers_logging
 
 from mtggen import data, prompts, train_config
 from mtggen.fetch import PROJECT_ROOT, SNAPSHOT_DIR
@@ -203,6 +205,10 @@ def generate(argv: Sequence[str] | None = None) -> None:
     settings = {**vars(args), "loras": [lora.label for lora in args.loras],
                 "refine": [lora.label for lora in args.refine]}
     (out / "settings.json").write_text(json.dumps(settings, indent=1, default=str))
+
+    # Their warnings break the progress bars. The known one: CLIP cuts long captions at 77 tokens.
+    diffusers_logging.set_verbosity_error()
+    transformers_logging.set_verbosity_error()
 
     progress = Progress(
         TextColumn("[bold blue]{task.description}"),

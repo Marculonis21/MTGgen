@@ -29,6 +29,7 @@ mtggen-caption = "mtggen.caption:caption"
 mtggen-train = "mtggen.train:train"
 mtggen-generate = "mtggen.generate:generate"
 mtggen-view-caption = "viewer.captions:main"
+mtggen-view-samples = "viewer.samples:main"
 
 [build-system]
 requires = ["hatchling"]
