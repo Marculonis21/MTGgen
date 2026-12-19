@@ -30,6 +30,8 @@ mtggen-train = "mtggen.train:train"
 mtggen-generate = "mtggen.generate:generate"
 mtggen-view-caption = "viewer.captions:main"
 mtggen-view-samples = "viewer.samples:main"
+mtggen-serve-poc = "mtggen.server_poc:main"
+mtggen-connect-poc = "viewer.connect_poc:main"
 
 [build-system]
 requires = ["hatchling"]

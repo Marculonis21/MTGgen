@@ -81,9 +81,8 @@ def parse_strength(value: str) -> float:
 class Generator:
     """SD3.5 with every needed LoRA loaded once; each call picks the LoRA it uses."""
 
-    def __init__(self, cfg: TrainConfig, loras: Sequence[Lora], negative: str | None) -> None:
+    def __init__(self, cfg: TrainConfig, loras: Sequence[Lora]) -> None:
         self.cfg = cfg
-        self.negative = negative
         self.device = torch.device("cuda")
 
         models = Models(cfg.model, self.device, torch.bfloat16, cfg.t5_max_tokens)
@@ -98,7 +97,7 @@ class Generator:
             self.text2img.load_lora_weights(str(path), weight_name=LORA_FILE, adapter_name=name)
 
     def run(self, pipe: Any, lora: Lora, p: prompts.EncoderPrompts, seed: int,
-            **kwargs: Any) -> Image.Image:
+            negative: str | None, **kwargs: Any) -> Image.Image:
         # Switch the shared transformer to this LoRA (nothing is reloaded).
         if lora.path is None:
             self.transformer.disable_lora()
@@ -109,7 +108,7 @@ class Generator:
         generator = torch.Generator(self.device).manual_seed(seed)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             result = pipe(prompt=p.clip_l, prompt_2=p.clip_g, prompt_3=p.t5,
-                          negative_prompt=self.negative,
+                          negative_prompt=negative,
                           num_inference_steps=self.cfg.outputs.sample_steps,
                           guidance_scale=self.cfg.outputs.guidance,
                           max_sequence_length=self.cfg.t5_max_tokens,
@@ -117,17 +116,18 @@ class Generator:
         image: Image.Image = result.images[0]
         return image
 
-    def compose(self, lora: Lora, p: prompts.EncoderPrompts, seed: int) -> Image.Image:
+    def compose(self, lora: Lora, p: prompts.EncoderPrompts, seed: int,
+                negative: str | None = None) -> Image.Image:
         """Pass 1: text to image at the training size."""
         width, height = self.cfg.size
-        return self.run(self.text2img, lora, p, seed, width=width, height=height)
+        return self.run(self.text2img, lora, p, seed, negative, width=width, height=height)
 
     def refine(self, image: Image.Image, lora: Lora, p: prompts.EncoderPrompts, seed: int,
-               strength: float) -> Image.Image:
+               strength: float, negative: str | None = None) -> Image.Image:
         """Pass 2: upscale, add noise up to `strength`, denoise the remaining steps."""
         u_width, u_height = image.width * UPSCALE, image.height * UPSCALE
         upscaled = image.resize((u_width, u_height), Image.Resampling.LANCZOS)
-        return self.run(self.img2img, lora, p, seed, image=upscaled, strength=strength,
+        return self.run(self.img2img, lora, p, seed, negative, image=upscaled, strength=strength,
                         width=u_width, height=u_height)
 
 
@@ -204,7 +204,7 @@ def generate(argv: Sequence[str] | None = None) -> None:
         sample_prompts, _ = load_sample_prompts(records)
 
     if args.seed is None: args.seed = cfg.seed  # recorded in settings.json
-    generator = Generator(cfg, [*args.loras, *args.refine], args.negative)
+    generator = Generator(cfg, [*args.loras, *args.refine])
 
     out.mkdir(parents=True)
     settings = {**vars(args), "loras": [lora.label for lora in args.loras],
@@ -225,7 +225,7 @@ def generate(argv: Sequence[str] | None = None) -> None:
     with progress:
         for lora in args.loras:
             composed = [
-                generator.compose(lora, p, args.seed + i)
+                generator.compose(lora, p, args.seed + i, args.negative)
                 for i, p in enumerate(progress.track(sample_prompts, description=lora.label))
             ]
             grid(composed).save(out / f"{lora.label}.png")
@@ -234,7 +234,8 @@ def generate(argv: Sequence[str] | None = None) -> None:
                 for strength in args.refine_strength:
                     name = f"{lora.label}__{refine.label}__s{strength:g}"
                     refined = [
-                        generator.refine(composed[i], refine, p, args.seed + i, strength)
+                        generator.refine(composed[i], refine, p, args.seed + i, strength,
+                                         args.negative)
                         for i, p in enumerate(progress.track(sample_prompts, description=name))
                     ]
                     grid(refined).save(out / f"{name}.png")

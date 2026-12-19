@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mtggen generate (PoC)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Served by `mtggen-serve-poc` (server_poc.py) on the GPU node. -->
+<style>
+  /* Gruvbox dark, as in the viewers. */
+  :root {
+    --bg: #1d2021; --bg0: #282828; --bg1: #3c3836; --bg2: #504945;
+    --fg: #ebdbb2; --fg4: #a89984; --gray: #928374; --err: #fb4934; --ok: #8ec07c; --focus: #83a598;
+    --mono: "JetBrains Mono", "Iosevka", "Fira Code", "Cascadia Code", ui-monospace,
+            "DejaVu Sans Mono", monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px/1.5 var(--mono); padding-bottom: 32px; }
+  :focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+
+  .bar { padding: 8px 16px; background: var(--bg0); border-bottom: 1px solid var(--bg2); }
+  .bar h1 { font-size: 13px; font-weight: 700; margin: 0; }
+  .bar span { color: var(--gray); font-weight: 400; }
+
+  main { display: grid; grid-template-columns: 360px 1fr; gap: 18px; padding: 14px 16px;
+         align-items: start; }
+  form { display: grid; gap: 8px; position: sticky; top: 10px; }
+  label { display: grid; gap: 2px; color: var(--fg4); }
+  label small { color: var(--gray); }
+  input, textarea { font: inherit; color: var(--fg); background: var(--bg1); border: 1px solid var(--bg2);
+                    border-radius: 2px; padding: 3px 6px; width: 100%; }
+  textarea { resize: vertical; min-height: 6em; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  details { border: 1px solid var(--bg1); padding: 4px 8px; }
+  details[open] { padding-bottom: 8px; }
+  summary { cursor: pointer; color: var(--fg4); }
+  details > label, details > .row { margin-top: 6px; }
+  button { font: inherit; font-weight: 700; color: var(--bg0); background: var(--fg4); border: 0;
+           border-radius: 2px; padding: 6px; cursor: pointer; }
+  button:disabled { background: var(--bg2); color: var(--gray); cursor: progress; }
+  .status { min-height: 1.5em; color: var(--fg4); }
+  .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
+
+  .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
+  .tile { background: var(--bg0); margin: 0; }
+  .tile img { display: block; width: 100%; aspect-ratio: 608 / 448; object-fit: contain; }
+  .tile figcaption { padding: 4px 10px; color: var(--fg4); }
+  .empty { color: var(--gray); padding: 40px 0; }
+
+  @media (max-width: 860px) {
+    main { grid-template-columns: 1fr; }
+    form { position: static; }
+  }
+</style>
+</head>
+<body>
+<header class="bar"><h1>mtggen generate <span id="models"></span></h1></header>
+
+<main>
+  <form id="form">
+    <label>type <input name="type" required placeholder="Creature — Elf Druid"></label>
+    <div class="row">
+      <label>color <small>WUBRG letters, or C</small>
+        <input name="color" required pattern="[WUBRGwubrg]+|[Cc]" placeholder="G"></label>
+      <label>name <small>optional</small> <input name="name"></label>
+    </div>
+    <label>caption <small>optional description of the art</small> <textarea name="caption"></textarea></label>
+    <div class="row">
+      <label>count <input name="count" type="number" min="1" value="4"></label>
+      <label>seed <small>empty = random</small> <input name="seed" type="number" min="0"></label>
+    </div>
+    <details>
+      <summary>debug</summary>
+      <label>negative prompt <input name="negative" placeholder="text, letters, signature, watermark"></label>
+      <div class="row">
+        <label>pass-1 LoRA scale <input name="lora_scale" type="number" step="0.05" min="0" max="2"></label>
+        <label>refine LoRA scale <input name="refine_scale" type="number" step="0.05" min="0" max="2"></label>
+      </div>
+      <label>refine strength <input name="strength" type="number" step="0.05" min="0.01" max="1"></label>
+    </details>
+    <button id="go" type="submit" disabled>generate</button>
+    <div class="status" id="status">connecting</div>
+  </form>
+  <section id="results"><div class="empty">Fill in a card and press generate.</div></section>
+</main>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const form = $("form");
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null));
+  return node;
+}
+
+function say(text, kind = "") {
+  $("status").textContent = text;
+  $("status").className = `status ${kind}`;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? response.statusText);
+  return body;
+}
+
+const STAGES = { "pass 1": "Pass 1", refine: "Refine" };
+
+async function follow(id) {
+  $("go").disabled = true;
+  for (;;) {
+    const s = await api(`/api/status?id=${encodeURIComponent(id)}`);
+    if (s.stage === "error") { say(`failed after ${s.elapsed} s: ${s.error}`, "err"); break; }
+    if (s.stage === "done") { say(`done in ${s.elapsed} s (${s.id})`, "ok"); show(s); break; }
+    say(`${STAGES[s.stage]} ${s.done}/${s.count}, ${Math.round(s.elapsed)} s`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  $("go").disabled = false;
+}
+
+function show(s) {
+  $("results").replaceChildren(el("div", { className: "results" }, ...s.images.map((image) => {
+    const src = `/image?id=${encodeURIComponent(s.id)}&n=${image.n}`;
+    return el("figure", { className: "tile" },
+      el("a", { href: src, target: "_blank", title: "Open full size" }, el("img", { src, alt: `seed ${image.seed}` })),
+      el("figcaption", { textContent: `seed ${image.seed}` }));
+  })));
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("go").disabled = true;  // at once, before the server answers
+  const body = Object.fromEntries(new FormData(form));
+  try {
+    const { id } = await api("/api/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("results").replaceChildren(el("div", { className: "empty", textContent: "Generating…" }));
+    await follow(id);
+  } catch (error) {
+    say(error.message, "err");
+    $("go").disabled = false;
+  }
+});
+
+(async () => {
+  const c = await api("/api/config");
+  $("models").textContent = `${c.lora} → ${c.refine} s${c.strength}`;
+  form.count.max = c.max_count;
+  form.lora_scale.value = c.lora_scale;
+  form.refine_scale.value = c.refine_scale;
+  form.strength.value = c.strength;
+  say("ready");
+  if (c.running) await follow(c.running);  // a request from before this page was opened
+  else $("go").disabled = false;
+})().catch((error) => say(`error: ${error.message}`, "err"));
+</script>
+</body>
+</html>
