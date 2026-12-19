@@ -9,9 +9,10 @@
 A LoRA is written PATH or PATH@SCALE (scale 1 by default); "none" is the base model.
 
 Pass 1 renders the fixed sample prompts once per --loras entry, with the training grids' seeds
-and settings, so a checkpoint's grid is comparable to the one from its run. With --type and
---color (and optionally --name, --caption) it renders that card --count times instead. Pass 2 (--refine)
-upscales those images 2x and partly redraws them (img2img), once per --refine entry and strength.
+and settings, so a checkpoint's grid is comparable to the one from its run (--seed picks other
+seeds). With --type and --color (and optionally --name, --caption) it renders that card --count
+times instead. Pass 2 (--refine) upscales those images 2x and partly redraws them (img2img), once
+per --refine entry and strength.
 
 Outputs in `data/generated/<out_name>/`: settings.json and one grid per variant,
 `<lora>.png` and `<lora>__<refine lora>__s<strength>.png`.
@@ -157,6 +158,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                    help="Description of the card's art (optional).")
     p.add_argument("--count", type=int, default=4,
                    help="Images of the --type card, one seed each (default: 4).")
+    p.add_argument("--seed", type=int, default=None,
+                   help="Base seed; image i uses seed + i (default: the config's seed, "
+                        "as in the training grids).")
     p.add_argument("--snapshot_id", type=str, default=None,
                    help="Snapshot the sample prompts' cards come from (default: newest local).")
     args = p.parse_args(argv)
@@ -199,6 +203,7 @@ def generate(argv: Sequence[str] | None = None) -> None:
                                      data.load_captions(snapshot, cfg.captions))
         sample_prompts, _ = load_sample_prompts(records)
 
+    if args.seed is None: args.seed = cfg.seed  # recorded in settings.json
     generator = Generator(cfg, [*args.loras, *args.refine], args.negative)
 
     out.mkdir(parents=True)
@@ -220,7 +225,7 @@ def generate(argv: Sequence[str] | None = None) -> None:
     with progress:
         for lora in args.loras:
             composed = [
-                generator.compose(lora, p, cfg.seed + i)
+                generator.compose(lora, p, args.seed + i)
                 for i, p in enumerate(progress.track(sample_prompts, description=lora.label))
             ]
             grid(composed).save(out / f"{lora.label}.png")
@@ -229,7 +234,7 @@ def generate(argv: Sequence[str] | None = None) -> None:
                 for strength in args.refine_strength:
                     name = f"{lora.label}__{refine.label}__s{strength:g}"
                     refined = [
-                        generator.refine(composed[i], refine, p, cfg.seed + i, strength)
+                        generator.refine(composed[i], refine, p, args.seed + i, strength)
                         for i, p in enumerate(progress.track(sample_prompts, description=name))
                     ]
                     grid(refined).save(out / f"{name}.png")
