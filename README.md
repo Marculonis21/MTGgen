@@ -230,18 +230,23 @@ GPU with about 40 GB of memory. `jobs/setup_interactive.sh` prepares an interact
 
 ### Findings so far
 
-From the 16 fixed prompts, with one seed each:
+From the 16 fixed prompts, on seeds 42, 1000 and 2000:
 
-- **Best settings:** `lora-large-r64` step 8,000 at scale 1, refined at strength 0.4 with either
-  `lora-large-2x-r64` (step 8,000) at 0.4 or no LoRA. The choice between those two is still open.
+- **Chosen settings:** pass 1 with `lora-large-r64` step 8,000 at scale 1, then a refine at
+  strength 0.4 with `lora-large-2x-r64` step 8,000 at scale 0.2.
+- **Why the 2× LoRA at 0.2:** it sits between the two refine options tested before. Without a LoRA,
+  the refine gives the best anatomy and faces, but adds white specks. The 2× LoRA at 0.4 keeps the
+  MTG style best and is cleaner, but softer. At 0.2 it keeps most of the faces of the first and
+  the style of the second.
+- **Several seeds per card.** Results differ more between seeds than between refine settings, and
+  some seeds are clearly better than others. The service should render several images per card
+  (`--count`) and let the user pick.
 - **Refining repairs faces, hands and armor.** It can also change them: at 0.4, a face may become a
-  different one.
-- **No LoRA** in the refine gives the crispest detail, but adds white specks. **The 2× LoRA** is
-  cleaner and slightly softer.
+  different one, sometimes of the other gender.
 - **A weaker LoRA in pass 1** (0.7 or 0.85) shows less canvas texture, but its results were less
   convincing overall.
-- **Still open:** the canvas texture from pass 1 survives the refine, and some signatures appear. A
-  negative prompt has not been tested yet.
+- **Still open:** the canvas texture from pass 1 survives the refine, and some images get
+  signatures or text (one lightning card got a label). A negative prompt has not been tested yet.
 
 ### Viewing samples
 
@@ -267,7 +272,7 @@ since their tiles can't be compared with the fixed prompts.
 
 ## Hosting requirements
 
-The model is fine-tuned from Stable Diffusion 3.5 Medium, which is under the
+The model is fine-tuned from Stable Diffusion 3.5 Large, which is under the
 [Stability AI Community License](https://stability.ai/community-license). Before the hosted
 service (or the published weights) goes public, it must include the license's attribution
 (Section IV(a)):
