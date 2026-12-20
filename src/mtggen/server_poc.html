@@ -9,7 +9,7 @@
   /* Gruvbox dark, as in the viewers. */
   :root {
     --bg: #1d2021; --bg0: #282828; --bg1: #3c3836; --bg2: #504945;
-    --fg: #ebdbb2; --fg4: #a89984; --gray: #928374; --err: #fb4934; --ok: #8ec07c; --focus: #83a598;
+    --fg: #ebdbb2; --fg4: #a89984; --gray: #928374; --err: #fb4934; --ok: #8ec07c; --yellow: #fabd2f; --focus: #83a598;
     --mono: "JetBrains Mono", "Iosevka", "Fira Code", "Cascadia Code", ui-monospace,
             "DejaVu Sans Mono", monospace;
     color-scheme: dark;
@@ -39,6 +39,12 @@
   button { font: inherit; font-weight: 700; color: var(--bg0); background: var(--fg4); border: 0;
            border-radius: 2px; padding: 6px; cursor: pointer; }
   button:disabled { background: var(--bg2); color: var(--gray); cursor: progress; }
+  label.check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  label.check input { width: auto; margin: 0; }
+  .warn { color: var(--yellow); }
+  .rewritten { margin: 0 0 14px; padding: 6px 10px; background: var(--bg0); color: var(--fg4); }
+  .rewritten p { margin: 2px 0; }
+  .rewritten b { color: var(--fg); font-weight: 400; }
   .status { min-height: 1.5em; color: var(--fg4); }
   .status.err { color: var(--err); }
   .status.ok { color: var(--ok); }
@@ -46,7 +52,10 @@
   .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
   .tile { background: var(--bg0); margin: 0; }
   .tile img { display: block; width: 100%; aspect-ratio: 608 / 448; object-fit: contain; }
-  .tile figcaption { padding: 4px 10px; color: var(--fg4); }
+  .tile figcaption { padding: 4px 10px; color: var(--fg4); display: flex; justify-content: space-between;
+                     align-items: center; }
+  .tile figcaption button { padding: 2px 10px; }
+  .tile figcaption span { color: var(--ok); }
   .empty { color: var(--gray); padding: 40px 0; }
 
   @media (max-width: 860px) {
@@ -67,6 +76,9 @@
       <label>name <small>optional</small> <input name="name"></label>
     </div>
     <label>caption <small>optional description of the art</small> <textarea name="caption"></textarea></label>
+    <label class="check"><input name="rewrite" type="checkbox" checked> rewrite my caption for the model</label>
+    <small class="warn" id="rewrite-warn" hidden>Your caption goes in as typed. The model learned from
+      captions in one fixed style, so results are usually worse.</small>
     <div class="row">
       <label>count <input name="count" type="number" min="1" value="4"></label>
       <label>seed <small>empty = random</small> <input name="seed" type="number" min="0"></label>
@@ -110,41 +122,80 @@ async function api(path, options) {
   return body;
 }
 
-const STAGES = { "pass 1": "Pass 1", refine: "Refine" };
+const STAGES = { rewrite: "Rewriting the caption", "pass 1": "Pass 1", refine: "Refine" };
+let busy = false;
+
+function setBusy(value) {
+  busy = value;
+  $("go").disabled = value;
+  for (const button of document.querySelectorAll(".tile button")) button.disabled = value;
+}
 
 async function follow(id) {
-  $("go").disabled = true;
+  setBusy(true);
+  let shown = "";
   for (;;) {
     const s = await api(`/api/status?id=${encodeURIComponent(id)}`);
+    // Redraw the results only when they change, so the images don't reload every second.
+    const key = JSON.stringify([s.id, s.images, s.refining, s.rewritten]);
+    if (key !== shown) { show(s); shown = key; }
     if (s.stage === "error") { say(`failed after ${s.elapsed} s: ${s.error}`, "err"); break; }
-    if (s.stage === "done") { say(`done in ${s.elapsed} s (${s.id})`, "ok"); show(s); break; }
-    say(`${STAGES[s.stage]} ${s.done}/${s.count}, ${Math.round(s.elapsed)} s`);
+    if (s.stage === "done") {
+      if (s.error) say(`refine failed: ${s.error}`, "err");
+      else say(`done in ${s.elapsed} s (${s.id})`, "ok");
+      break;
+    }
+    const steps = s.stage === "rewrite" ? "" : ` step ${s.step}/${s.steps || "…"}`;
+    say(`${STAGES[s.stage]}${steps}, ${Math.round(s.elapsed)} s`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  $("go").disabled = false;
+  setBusy(false);
+}
+
+async function refine(id, n) {
+  setBusy(true);
+  try {
+    await api("/api/refine", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, n }) });
+    await follow(id);
+  } catch (error) {
+    say(error.message, "err");
+    setBusy(false);
+  }
 }
 
 function show(s) {
-  $("results").replaceChildren(el("div", { className: "results" }, ...s.images.map((image) => {
-    const src = `/image?id=${encodeURIComponent(s.id)}&n=${image.n}`;
+  const rewritten = s.rewritten && el("div", { className: "rewritten" },
+    el("p", {}, "short: ", el("b", { textContent: s.rewritten.short })),
+    el("p", {}, "long: ", el("b", { textContent: s.rewritten.long })));
+  if (!s.images.length) {
+    $("results").replaceChildren(rewritten ?? "", el("div", { className: "empty", textContent: "Generating…" }));
+    return;
+  }
+  $("results").replaceChildren(rewritten ?? "", el("div", { className: "results" }, ...s.images.map((image) => {
+    const src = `/image?id=${encodeURIComponent(s.id)}&n=${image.n}${image.refined ? "&refined=1" : ""}`;
+    const action = image.refined ? el("span", { textContent: "refined" })
+      : s.refining === image.n ? el("span", { textContent: "refining…" })
+      : el("button", { type: "button", textContent: "refine", disabled: busy,
+                       onclick: () => refine(s.id, image.n) });
     return el("figure", { className: "tile" },
       el("a", { href: src, target: "_blank", title: "Open full size" }, el("img", { src, alt: `seed ${image.seed}` })),
-      el("figcaption", { textContent: `seed ${image.seed}` }));
+      el("figcaption", {}, `seed ${image.seed} `, action));
   })));
 }
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  $("go").disabled = true;  // at once, before the server answers
+  setBusy(true);  // at once, before the server answers
   const body = Object.fromEntries(new FormData(form));
+  body.rewrite = form.rewrite.checked;  // FormData leaves an unchecked box out
   try {
     const { id } = await api("/api/generate", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    $("results").replaceChildren(el("div", { className: "empty", textContent: "Generating…" }));
     await follow(id);
   } catch (error) {
     say(error.message, "err");
-    $("go").disabled = false;
+    setBusy(false);
   }
 });
 
@@ -155,9 +206,16 @@ form.addEventListener("submit", async (e) => {
   form.lora_scale.value = c.lora_scale;
   form.refine_scale.value = c.refine_scale;
   form.strength.value = c.strength;
+  form.negative.value = c.negative;
+  if (c.rewriter) {
+    form.rewrite.addEventListener("change", () => { $("rewrite-warn").hidden = form.rewrite.checked; });
+  } else {  // started with --rewriter none
+    form.rewrite.checked = false;
+    form.rewrite.disabled = true;
+  }
   say("ready");
   if (c.running) await follow(c.running);  // a request from before this page was opened
-  else $("go").disabled = false;
+  else setBusy(false);
 })().catch((error) => say(`error: ${error.message}`, "err"));
 </script>
 </body>
