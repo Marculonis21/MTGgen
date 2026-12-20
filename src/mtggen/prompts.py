@@ -8,6 +8,7 @@ encoder gets the empty prompt.
 """
 
 import random
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -19,6 +20,16 @@ def color_text(colors: Sequence[str]) -> str:
     """["U", "W"] -> "white and blue"; [] -> "colorless"."""
     names = [COLOR_NAMES[c] for c in COLOR_NAMES if c in colors]
     return " and ".join(names) or "colorless"
+
+
+# A typed dash between type and subtypes: any en/em dash, or hyphens with a space on one side.
+# A hyphen inside a word ("Elf-Kin") is left alone.
+TYPE_DASH = re.compile(r"\s*[—–]\s*|\s+-+\s*|\s*-+\s+")
+
+
+def normalize_type_line(text: str) -> str:
+    """"Creature - Wolf" -> "Creature — Wolf", the em dash Scryfall's type lines use."""
+    return TYPE_DASH.sub(" — ", text.strip())
 
 
 def build_prompt(
@@ -80,6 +91,7 @@ def generation_prompts(
     """Prompts at generation time: one description goes to every encoder; given both, CLIP gets
     the short one and T5 the long one."""
     short, long = short or long, long or short
+    type_line = normalize_type_line(type_line)
     clip = build_prompt(type_line, color, name, short)
     t5 = build_prompt(type_line, color, name, long)
     return EncoderPrompts(clip, clip, t5)

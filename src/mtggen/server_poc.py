@@ -132,7 +132,7 @@ class PocServer(ThreadingHTTPServer):
 
     def parse(self, body: dict[str, Any]) -> dict[str, Any]:
         """The request's fields, checked; BadRequest says what is wrong."""
-        card_type = text(body, "type", required=True)
+        card_type = prompts.normalize_type_line(text(body, "type", required=True) or "")
         color = (text(body, "color", required=True) or "").upper()
         if color != "C" and (set(color) - set(prompts.COLOR_NAMES)):
             raise BadRequest("color takes the letters W, U, B, R and G, or C alone for colorless")
