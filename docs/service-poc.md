@@ -19,23 +19,54 @@ Needs the `train` extra.
   - pass 1: `$SCRATCHDIR/runs/lora-large-r64/checkpoints/step-0008000@1`
   - refine: `$SCRATCHDIR/runs/lora-large-2x-r64/checkpoints/step-0008000@0.2`, strength 0.4
   - `--lora` / `--refine` override the checkpoints (same `PATH@SCALE` syntax as `mtggen-generate`).
-- Loads one `Generator` at startup and keeps it in memory.
-- One background worker thread and one request at a time, with no queue. A POST while a request is
-  running gets HTTP 409, which guards against a second tab.
+- Loads one `Generator` at startup and keeps it in memory, then compiles it with a few short
+  warm-up renders (see "Speed" below), so the first request doesn't pay for the compile.
+- One background worker thread and one GPU task at a time, with no queue. A task is a request's
+  pass 1, or the refine of one picked image. A POST while a task runs gets HTTP 409, which guards
+  against a second tab.
 - Routes:
   - `GET /` serves the page.
   - `POST /api/generate` takes the card fields, count (at most 8), an optional seed and the debug
-    fields, and returns a request id.
-  - `GET /api/status?id=` returns the stage, i/n and elapsed time, then the result list.
-  - `GET /image?id=&n=` returns one full-size PNG.
+    fields, and returns a request id. Runs the rewrite (if on) and pass 1 only.
+  - `POST /api/refine` takes `{id, n}` and refines that one pass-1 image.
+  - `GET /api/status?id=` returns the stage, the denoising step and elapsed time, then the images
+    and which of them are refined.
+  - `GET /image?id=&n=` returns a pass-1 PNG, `&refined=1` the refined one.
 - Checks the T5 prompt length before starting (the `check_t5_length` logic) and returns the error to
   the form.
-- Status stages: Pass 1 (i/n) → Refine (i/n) → Done, or an error. Pass-1 images aren't shown.
+- Status stages: [Rewrite →] Pass 1 (step i/n) → Done, then Refine (step i/n) → Done for each
+  picked image. A failed pass 1 is an error; a failed refine keeps the pass-1 images.
 - Saves each request to `data/generated/serve-<timestamp>/`:
-  - `settings.json`: the inputs, the debug values, seconds per pass for each image, and peak VRAM
-    (`torch.cuda.max_memory_allocated`)
-  - a grid named the way `mtggen-generate` names them, so `mtggen-view-samples` can read the folder
-  - one PNG per image
+  - `settings.json`: the inputs, the debug values, timings (rewrite, pass 1 for the whole batch,
+    refine per seed), the refined seeds, and peak VRAM (`torch.cuda.max_memory_allocated`).
+    Rewritten after every task.
+  - the pass-1 grid, named the way `mtggen-generate` names them, so `mtggen-view-samples` can read
+    the folder
+  - one PNG per pass-1 image (`images/seed-*.png`) and per refined one (`seed-*-refined.png`)
+
+## Speed
+
+Measured on the first served requests: ~9.7 s pass 1 and ~13.7 s refine per image, ~98 s for
+4 images refined, peak 30 GB.
+
+- **Refine on demand.** The refine was ~60% of the time and was spent on every seed. Now the user
+  sees the pass-1 images and refines only the ones they pick (button under each tile).
+- **Batches.** A request's pass 1 runs all its seeds in one pipeline call, each seed with its own
+  `torch.Generator`, so each image still starts from its seed's noise. `mtggen-generate` batches
+  the same way, pass 1 and refine. Pass 1 is probably already fairly busy on the A40 (by FLOP
+  count, roughly half its bf16 peak), so the gain is expected to be modest, about 1.2–1.6×.
+  Results can differ very slightly from unbatched ones (bf16 rounding).
+- **Memory for batches (estimate).** Weights: transformer ~16 GB, T5 ~9.5 GB, CLIPs ~1.7 GB, VAE
+  and LoRAs <0.5 GB, the rewriter ~8 GB: about 36 GB of the A40's 48. Pass 1 at 608×448 is ~1,400
+  tokens per image, so 8 images (16 with guidance) need a few GB of activations. The VAE decodes
+  one image at a time (`enable_slicing`), so it doesn't grow with the batch. Batches are up to 8
+  (`generate.MAX_BATCH`), fixed: if 8 don't fit, lower it. `peak_vram_gb` in `settings.json`
+  shows the real number.
+- **Compile.** Each of the 38 transformer blocks is compiled with `torch.compile` (regional
+  compilation: one compile serves every block), after the LoRAs are loaded. Expected 10–30%
+  faster per step. A new LoRA scale (from the debug fields), batch size or image size compiles
+  again on first use, which takes tens of seconds. The warm-up covers the defaults: pass 1 at
+  batch 1 and 2, after which the batch dimension is compiled as dynamic, and one refine.
 
 ## Page
 
@@ -43,15 +74,38 @@ Needs the `train` extra.
 - A collapsed "Debug" section, prefilled with the server defaults: negative prompt, pass-1 LoRA scale,
   refine LoRA scale, refine strength. They change per request without reloading anything. Switching
   checkpoints needs a restart.
-- Generate is disabled as soon as a request starts and enabled again when it finishes or fails.
-  Status is polled about once a second.
-- Result: a grid with one tile per seed, each showing its seed. Clicking a tile opens the full-size
-  PNG in a new tab.
+- Generate and the refine buttons are disabled as soon as a task starts and enabled again when it
+  finishes or fails. Status is polled about once a second and shows the denoising step.
+- Result: a grid with one tile per seed, each showing its seed and a "refine" button. A refined
+  tile shows the refined image. Clicking a tile opens the full-size PNG in a new tab.
+
+## Caption rewrite: `src/mtggen/rewrite.py`
+
+The first served samples (`samples/served-20261220-v1`) worked much better when the caption was
+written like the training captions. Most users won't write that way, so the server rewrites it.
+
+- A small text LLM, `Qwen/Qwen3-4B-Instruct-2507` (about 8 GB in bf16), loaded next to the
+  generator. `--rewriter MODEL` picks another one, `--rewriter none` turns it off.
+- Given the type line, color, name and caption, it writes a `short` and a `long` caption in the
+  captioner's form and under its rules (`caption.py`), with two real training captions as examples.
+  It must keep everything the user asked for and add no new subjects.
+- Greedy decoding, so the same request always gets the same captions and a seed stays comparable
+  while the caption is tuned.
+- CLIP gets the short caption and T5 the long one, as in training (`prompts.generation_prompts`).
+- Runs only when there is a caption. The T5 length is checked again after the rewrite.
+- New first stage, Rewrite → Pass 1. The rewritten captions are shown above the results and saved
+  in `settings.json` (`rewritten`, and `rewrite_s` in the timings).
+- Page: a "rewrite my caption" checkbox, on by default. Unticked, it warns that results are usually
+  worse.
+- The default negative prompt is now "text, letters, signature, watermark": without it the base
+  model drew the card name into the image.
 
 ## Change to `generate.py`
 
 - The negative prompt moves from `Generator.__init__` to an argument of `run` / `compose` / `refine`.
-  `generate()` passes `args.negative` through. Nothing else changes.
+  `generate()` passes `args.negative` through.
+- `compose` / `refine` take lists of prompts and seeds and render them in batches; `on_step` and
+  `on_done` callbacks report progress. The transformer blocks are always compiled.
 
 ## Local side: `src/viewer/connect_poc.py`
 

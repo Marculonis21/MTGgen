@@ -20,7 +20,7 @@ Outputs in `data/generated/<out_name>/`: settings.json and one grid per variant,
 
 import argparse
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -47,6 +47,8 @@ from mtggen.train_config import TrainConfig
 GENERATED_DIR = PROJECT_ROOT / "data" / "generated"
 LORA_FILE = "pytorch_lora_weights.safetensors"  # what save_lora_weights writes in a checkpoint
 UPSCALE = 2
+# Images per pipeline call. By estimate, 8 pass-1 images fit next to the models on an A40
+MAX_BATCH = 8
 
 
 class Lora(NamedTuple):
@@ -78,8 +80,16 @@ def parse_strength(value: str) -> float:
     return strength
 
 
+OnStep = Callable[[int, int], None]  # (step done, steps in this call)
+OnDone = Callable[[int], None]       # images finished by the batch that just ended
+
+
 class Generator:
-    """SD3.5 with every needed LoRA loaded once; each call picks the LoRA it uses."""
+    """SD3.5 with every needed LoRA loaded once; each call picks the LoRA it uses.
+
+    Images are rendered in batches of up to MAX_BATCH, each with its own seed, so a seed gives
+    the same starting noise as when it is rendered alone.
+    """
 
     def __init__(self, cfg: TrainConfig, loras: Sequence[Lora]) -> None:
         self.cfg = cfg
@@ -90,14 +100,32 @@ class Generator:
         # Two recipes over the same loaded models, so they share the weights and the active LoRA.
         self.text2img = models.pipeline(self.transformer)
         self.img2img = models.img2img_pipeline(self.transformer)
+        # One image at a time through the VAE, so its memory doesn't grow with the batch.
+        models.vae.enable_slicing()
 
         paths = dict.fromkeys(lora.path for lora in loras if lora.path)
         self.adapters = {path: f"lora{i}" for i, path in enumerate(paths)}
         for path, name in self.adapters.items():
             self.text2img.load_lora_weights(str(path), weight_name=LORA_FILE, adapter_name=name)
+        self.compile()
 
-    def run(self, pipe: Any, lora: Lora, p: prompts.EncoderPrompts, seed: int,
-            negative: str | None, **kwargs: Any) -> Image.Image:
+    def compile(self) -> None:
+        """Regional compilation: each transformer block is compiled, not the whole model, so it
+        compiles once for all 38 blocks. Done after the LoRAs are loaded, so they are compiled in.
+        A new LoRA scale, batch size or image size compiles again on first use (tens of seconds),
+        which `warm_up` does at startup for the server's defaults."""
+        torch._dynamo.config.recompile_limit = 64
+        for block in self.transformer.transformer_blocks:
+            block.compile()
+
+    def run(self, pipe: Any, lora: Lora, ps: Sequence[prompts.EncoderPrompts],
+            seeds: Sequence[int], negative: str | None, steps: int | None = None,
+            on_step: OnStep | None = None, on_done: OnDone | None = None,
+            images: Sequence[Image.Image] | None = None, **kwargs: Any) -> list[Image.Image]:
+        """One image per (prompt, seed), MAX_BATCH per pipeline call. `images` are img2img's
+        inputs, one per seed; `kwargs` go to every call."""
+        if len(ps) != len(seeds):
+            raise ValueError(f"{len(ps)} prompts for {len(seeds)} seeds; one prompt per seed")
         # Switch the shared transformer to this LoRA (nothing is reloaded).
         if lora.path is None:
             self.transformer.disable_lora()
@@ -105,30 +133,58 @@ class Generator:
             self.transformer.enable_lora()
             self.transformer.set_adapters(self.adapters[lora.path], lora.scale)
 
-        generator = torch.Generator(self.device).manual_seed(seed)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            result = pipe(prompt=p.clip_l, prompt_2=p.clip_g, prompt_3=p.t5,
-                          negative_prompt=negative,
-                          num_inference_steps=self.cfg.outputs.sample_steps,
-                          guidance_scale=self.cfg.outputs.guidance,
-                          max_sequence_length=self.cfg.t5_max_tokens,
-                          generator=generator, **kwargs)
-        image: Image.Image = result.images[0]
-        return image
+        def callback(pipe: Any, i: int, t: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            if on_step: on_step(i + 1, pipe.num_timesteps)
+            return tensors
 
-    def compose(self, lora: Lora, p: prompts.EncoderPrompts, seed: int,
-                negative: str | None = None) -> Image.Image:
-        """Pass 1: text to image at the training size."""
+        out: list[Image.Image] = []
+        for start in range(0, len(seeds), MAX_BATCH):
+            part = slice(start, start + MAX_BATCH)
+            if images is not None: kwargs["image"] = images[part]
+            generators = [torch.Generator(self.device).manual_seed(seed) for seed in seeds[part]]
+            batch = ps[part]
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                result = pipe(prompt=[p.clip_l for p in batch],
+                              prompt_2=[p.clip_g for p in batch],
+                              prompt_3=[p.t5 for p in batch],
+                              negative_prompt=[negative] * len(batch) if negative else None,
+                              num_inference_steps=steps or self.cfg.outputs.sample_steps,
+                              guidance_scale=self.cfg.outputs.guidance,
+                              max_sequence_length=self.cfg.t5_max_tokens,
+                              generator=generators, callback_on_step_end=callback, **kwargs)
+            out += result.images
+            if on_done: on_done(len(batch))
+        return out
+
+    def compose(self, lora: Lora, ps: Sequence[prompts.EncoderPrompts], seeds: Sequence[int],
+                negative: str | None = None, steps: int | None = None,
+                on_step: OnStep | None = None, on_done: OnDone | None = None,
+                ) -> list[Image.Image]:
+        """Pass 1: text to image at the training size, one image per (prompt, seed)."""
         width, height = self.cfg.size
-        return self.run(self.text2img, lora, p, seed, negative, width=width, height=height)
+        return self.run(self.text2img, lora, ps, seeds, negative, steps, on_step, on_done,
+                        width=width, height=height)
 
-    def refine(self, image: Image.Image, lora: Lora, p: prompts.EncoderPrompts, seed: int,
-               strength: float, negative: str | None = None) -> Image.Image:
+    def refine(self, images: Sequence[Image.Image], lora: Lora,
+               ps: Sequence[prompts.EncoderPrompts], seeds: Sequence[int], strength: float,
+               negative: str | None = None, steps: int | None = None,
+               on_step: OnStep | None = None, on_done: OnDone | None = None,
+               ) -> list[Image.Image]:
         """Pass 2: upscale, add noise up to `strength`, denoise the remaining steps."""
-        u_width, u_height = image.width * UPSCALE, image.height * UPSCALE
-        upscaled = image.resize((u_width, u_height), Image.Resampling.LANCZOS)
-        return self.run(self.img2img, lora, p, seed, negative, image=upscaled, strength=strength,
-                        width=u_width, height=u_height)
+        u_width, u_height = images[0].width * UPSCALE, images[0].height * UPSCALE
+        upscaled = [image.resize((u_width, u_height), Image.Resampling.LANCZOS)
+                    for image in images]
+        return self.run(self.img2img, lora, ps, seeds, negative, steps, on_step, on_done,
+                        images=upscaled, strength=strength, width=u_width, height=u_height)
+
+    def warm_up(self, lora: Lora, refine: Lora | None, strength: float) -> None:
+        """Compile what the defaults use, with a few steps: pass 1 at batch 1 and 2 (after two
+        sizes the batch dimension is compiled as dynamic) and a refine of one image."""
+        p = prompts.generation_prompts("Creature — Wolf", "black")
+        composed = self.compose(lora, [p], [0], steps=2)
+        self.compose(lora, [p, p], [0, 1], steps=2)
+        if refine is not None:
+            self.refine(composed, refine, [p], [0], strength, steps=max(2, round(2 / strength)))
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -222,22 +278,23 @@ def generate(argv: Sequence[str] | None = None) -> None:
         TimeElapsedColumn(),
         TimeRemainingColumn(),
     )
+    seeds = [args.seed + i for i in range(len(sample_prompts))]
+
+    def advance(description: str) -> OnDone:
+        task = progress.add_task(description, total=len(sample_prompts))
+        return lambda n: progress.advance(task, n)
+
     with progress:
         for lora in args.loras:
-            composed = [
-                generator.compose(lora, p, args.seed + i, args.negative)
-                for i, p in enumerate(progress.track(sample_prompts, description=lora.label))
-            ]
+            composed = generator.compose(lora, sample_prompts, seeds, args.negative,
+                                         on_done=advance(lora.label))
             grid(composed).save(out / f"{lora.label}.png")
 
             for refine in args.refine:
                 for strength in args.refine_strength:
                     name = f"{lora.label}__{refine.label}__s{strength:g}"
-                    refined = [
-                        generator.refine(composed[i], refine, p, args.seed + i, strength,
-                                         args.negative)
-                        for i, p in enumerate(progress.track(sample_prompts, description=name))
-                    ]
+                    refined = generator.refine(composed, refine, sample_prompts, seeds, strength,
+                                               args.negative, on_done=advance(name))
                     grid(refined).save(out / f"{name}.png")
 
     print(f"generate: done -> {out}", flush=True)
