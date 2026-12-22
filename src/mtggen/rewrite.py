@@ -5,6 +5,10 @@ one, in a fixed order (subject, setting, lighting, palette, mood, composition). 
 wording is far from that, so a small text LLM turns it into the same pair before generation.
 `prompts.generation_prompts` then gives the short one to CLIP and the long one to T5, as in
 training.
+
+The card's color is not given to the rewriter: it is the card's mana color, already in the prompt's
+Color field, and the LLM read it as the picture's colors ("W" -> white hair, white robes and a
+white-silver palette; samples/serve-20261220-v2).
 """
 
 import json
@@ -26,8 +30,12 @@ the lighting, the color palette, the mood and the composition.
 Rules:
 - Keep everything the user asked for: subjects, how many, colors, style, mood. Do not drop or \
 change any of it, and do not add new subjects.
+- Keep the user's own words for the subject, its size and its distance ("goddess", "small", \
+"distant"), and the creature kind from the card type. Do not turn them into something else.
+- Do not invent how the subject looks: no hair, skin, fur, clothing or eye colors the user did \
+not give.
 - Where the user leaves the lighting, palette, mood or composition open, choose ones that fit \
-the description and the card's color.
+what happens in the scene. Do not default to a calm, serene or soft mood, or to a pale palette.
 - Describe the picture as a plain visible scene. Say where things are in simple words \
 ("in the foreground", "behind them"), not as camera instructions.
 - Do not name any franchise, game, card, character or artist, and do not say that this is card art.
@@ -38,7 +46,7 @@ Answer with only a JSON object: {"short": "...", "long": "..."}"""
 # Real captions from the training set (full-8b.jsonl), with a terse user request written for them.
 EXAMPLES: list[tuple[dict[str, str], dict[str, str]]] = [
     (
-        {"type": "Creature — Elephant Soldier", "color": "white",
+        {"type": "Creature — Elephant Soldier",
          "description": "armored war elephant with a spear rider charging"},
         {"short": "A heavily adorned elephant with a rider wielding a spear charges forward across "
                   "a sunlit, arid plain under a cloudy sky.",
@@ -52,7 +60,7 @@ EXAMPLES: list[tuple[dict[str, str], dict[str, str]]] = [
                  "elephant in motion, with a shallow depth of field blurring the distant horizon."},
     ),
     (
-        {"type": "Artifact", "color": "blue",
+        {"type": "Artifact",
          "description": "a glowing blue magic orb in old ruins, small figure looking up at it"},
         {"short": "A lone figure stands before a glowing, swirling blue orb hovering above a stone "
                   "platform in a dark, ancient ruin.",
@@ -69,9 +77,8 @@ EXAMPLES: list[tuple[dict[str, str], dict[str, str]]] = [
 ]
 
 
-def user_message(type_line: str, color: str, name: str | None, description: str) -> str:
-    card = {"type": type_line, "color": color, **({"name": name} if name else {}),
-            "description": description}
+def user_message(type_line: str, name: str | None, description: str) -> str:
+    card = {"type": type_line, **({"name": name} if name else {}), "description": description}
     return json.dumps(card, ensure_ascii=False)
 
 
@@ -89,21 +96,20 @@ class Rewriter:
                                                                device_map="cuda")
         self.max_new_tokens = max_new_tokens
 
-    def messages(self, type_line: str, color: str, name: str | None,
+    def messages(self, type_line: str, name: str | None,
                  description: str) -> list[dict[str, str]]:
         chat = [{"role": "system", "content": INSTRUCTION}]
         for request, answer in EXAMPLES:
             chat.append({"role": "user", "content": json.dumps(request, ensure_ascii=False)})
             chat.append({"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)})
-        chat.append({"role": "user", "content": user_message(type_line, color, name, description)})
+        chat.append({"role": "user", "content": user_message(type_line, name, description)})
         return chat
 
     @torch.inference_mode()
-    def __call__(self, type_line: str, color: str, name: str | None,
-                 description: str) -> dict[str, str]:
+    def __call__(self, type_line: str, name: str | None, description: str) -> dict[str, str]:
         """{"short", "long"} for the request; ValueError if the model's answer isn't that JSON."""
         ids = self.tokenizer.apply_chat_template(
-            self.messages(type_line, color, name, description),
+            self.messages(type_line, name, description),
             add_generation_prompt=True, return_tensors="pt", return_dict=True,
         ).to(self.model.device)
         out = self.model.generate(**ids, max_new_tokens=self.max_new_tokens, do_sample=False)

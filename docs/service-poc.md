@@ -21,36 +21,36 @@ Needs the `train` extra.
   - `--lora` / `--refine` override the checkpoints (same `PATH@SCALE` syntax as `mtggen-generate`).
 - Loads one `Generator` at startup and keeps it in memory, then compiles it with a few short
   warm-up renders (see "Speed" below), so the first request doesn't pay for the compile.
-- One background worker thread and one GPU task at a time, with no queue. A task is a request's
-  pass 1, or the refine of one picked image. A POST while a task runs gets HTTP 409, which guards
-  against a second tab.
+- One background worker thread and one request at a time, with no queue. A POST while a request
+  runs gets HTTP 409, which guards against a second tab.
 - Routes:
   - `GET /` serves the page.
   - `POST /api/generate` takes the card fields, count (at most 8), an optional seed and the debug
-    fields, and returns a request id. Runs the rewrite (if on) and pass 1 only.
-  - `POST /api/refine` takes `{id, n}` and refines that one pass-1 image.
-  - `GET /api/status?id=` returns the stage, the denoising step and elapsed time, then the images
-    and which of them are refined.
+    fields, and returns a request id.
+  - `GET /api/status?id=` returns the stage, the image being refined, the denoising step and
+    elapsed time, then the images and which of them are refined.
   - `GET /image?id=&n=` returns a pass-1 PNG, `&refined=1` the refined one.
 - Checks the T5 prompt length before starting (the `check_t5_length` logic) and returns the error to
   the form.
-- Status stages: [Rewrite →] Pass 1 (step i/n) → Done, then Refine (step i/n) → Done for each
-  picked image. A failed pass 1 is an error; a failed refine keeps the pass-1 images.
+- Status stages: [Rewrite →] Pass 1 (step i/n) → Refine (image k/count, step i/n) → Done. A failed
+  pass 1 is an error; a failed refine ends the request and keeps the images made so far.
 - Saves each request to `data/generated/serve-<timestamp>/`:
   - `settings.json`: the inputs, the debug values, timings (rewrite, pass 1 for the whole batch,
-    refine per seed), the refined seeds, and peak VRAM (`torch.cuda.max_memory_allocated`).
-    Rewritten after every task.
-  - the pass-1 grid, named the way `mtggen-generate` names them, so `mtggen-view-samples` can read
-    the folder
+    refine per image), and peak VRAM (`torch.cuda.max_memory_allocated`).
+  - the pass-1 and refined grids, named the way `mtggen-generate` names them, so
+    `mtggen-view-samples` can read the folder
   - one PNG per pass-1 image (`images/seed-*.png`) and per refined one (`seed-*-refined.png`)
 
 ## Speed
 
 Measured on the first served requests: ~9.7 s pass 1 and ~13.7 s refine per image, ~98 s for
-4 images refined, peak 30 GB.
+4 images refined, peak 30 GB. With compile and batches (`samples/serve-20261220-v2`): ~5.7 s pass 1
+per image at 4 and at 8 images, ~10 s refine per image, peak 37.6 GB at 8 images.
 
-- **Refine on demand.** The refine was ~60% of the time and was spent on every seed. Now the user
-  sees the pass-1 images and refines only the ones they pick (button under each tile).
+- **Every image is refined.** For a while the user picked which pass-1 images to refine, but at
+  608×448 the figures (faces, hands) look poor before the refine, so they were a bad basis for
+  choosing (v2 samples). The server now refines all of them, one per pipeline call: at the 2x size
+  one image already keeps the GPU busy, and each shows up on the page as soon as it is done.
 - **Batches.** A request's pass 1 runs all its seeds in one pipeline call, each seed with its own
   `torch.Generator`, so each image still starts from its seed's noise. `mtggen-generate` batches
   the same way, pass 1 and refine. Pass 1 is probably already fairly busy on the A40 (by FLOP
@@ -74,10 +74,12 @@ Measured on the first served requests: ~9.7 s pass 1 and ~13.7 s refine per imag
 - A collapsed "Debug" section, prefilled with the server defaults: negative prompt, pass-1 LoRA scale,
   refine LoRA scale, refine strength. They change per request without reloading anything. Switching
   checkpoints needs a restart.
-- Generate and the refine buttons are disabled as soon as a task starts and enabled again when it
-  finishes or fails. Status is polled about once a second and shows the denoising step.
-- Result: a grid with one tile per seed, each showing its seed and a "refine" button. A refined
-  tile shows the refined image. Clicking a tile opens the full-size PNG in a new tab.
+- Generate is disabled as soon as a request starts and enabled again when it finishes or fails.
+  Status is polled about once a second and shows the stage, the image being refined and the
+  denoising step.
+- Result: a grid with one tile per seed. Until an image is refined, its tile shows the pass-1
+  image blurred, as a placeholder, with "waiting" or "refining…"; then the refined image replaces
+  it. Clicking a refined tile opens the full-size PNG in a new tab.
 
 ## Caption rewrite: `src/mtggen/rewrite.py`
 
@@ -86,9 +88,15 @@ written like the training captions. Most users won't write that way, so the serv
 
 - A small text LLM, `Qwen/Qwen3-4B-Instruct-2507` (about 8 GB in bf16), loaded next to the
   generator. `--rewriter MODEL` picks another one, `--rewriter none` turns it off.
-- Given the type line, color, name and caption, it writes a `short` and a `long` caption in the
+- Given the type line, name and caption, it writes a `short` and a `long` caption in the
   captioner's form and under its rules (`caption.py`), with two real training captions as examples.
   It must keep everything the user asked for and add no new subjects.
+- It is not given the card's color. In the v2 samples it read the mana color as the picture's
+  colors ("W" → white hair, white robes, "white-furred", a white-silver palette), which gave pale,
+  washed-out images. The color still reaches the image model through the prompt's Color field.
+- It must also keep the user's subject words ("goddess", "small", "distant"), not invent how the
+  subject looks (hair, skin, clothing colors), and not default to a calm, serene mood or a pale
+  palette, which the v2 rewrites did.
 - Greedy decoding, so the same request always gets the same captions and a seed stays comparable
   while the caption is tuned.
 - CLIP gets the short caption and T5 the long one, as in training (`prompts.generation_prompts`).

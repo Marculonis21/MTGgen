@@ -7,18 +7,19 @@ two-pass generation behind it.
 Runs on the GPU node, in an interactive job set up by jobs/setup_interactive.sh. Loads SD3.5, both
 LoRAs and the caption rewriter once, compiles with a few warm-up renders, then serves
 `server_poc.html` on http://127.0.0.1:8003 of the node only; reach it from the PC with
-`mtggen-connect-poc <node>`. One task holds the GPU at a time, in a background thread: a
-request's pass 1 (all seeds in one batch), or the refine of one image the user picked.
+`mtggen-connect-poc <node>`. One request holds the GPU at a time, in a background thread:
+[rewrite ->] pass 1 (all seeds in one batch) -> refine of every image, one by one, so each
+shows up on the page as soon as it is done.
 
     GET  /api/config        defaults for the form, and the id of a request still running
     POST /api/generate      start a request (JSON body) -> {"id": ...}; 409 while busy
-    POST /api/refine        refine one image, {"id", "n"} -> {"id": ...}; 409 while busy
     GET  /api/status?id=    stage and step progress, then the images
     GET  /image?id=&n=[&refined=1]  one pass-1 (or refined) image, as PNG
 
 Each request is saved like an `mtggen-generate` run, in `data/generated/serve-<time>/`:
-settings.json (with timings and peak VRAM), the pass-1 grid that `mtggen-view-samples` can read,
-and the single images in images/ (refined ones as seed-*-refined.png).
+settings.json (with timings and peak VRAM), the pass-1 and refined grids that
+`mtggen-view-samples` can read, and the single images in images/ (refined ones as
+seed-*-refined.png).
 """
 
 import argparse
@@ -27,7 +28,7 @@ import os
 import random
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
@@ -73,11 +74,10 @@ DEFAULT_NEGATIVE = "text, letters, signature, watermark"
 
 @dataclass
 class Job:
-    """One request: what was asked, and how far its current task got.
+    """One request: what was asked, and how far it got.
 
-    Tasks: [rewrite ->] pass 1 -> done, then any number of "refine" tasks, one per picked image,
-    each going back to done. A failed pass 1 ends in "error"; a failed refine goes back to done
-    with `error` set, since the pass-1 images are still good.
+    Stages: [rewrite ->] pass 1 -> refine -> done. A failed pass 1 ends in "error"; a failed
+    refine ends in done with `error` set, keeping the images made so far.
     """
 
     id: str
@@ -86,12 +86,11 @@ class Job:
     stage: str = "pass 1"
     step: int = 0          # denoising steps of the current pipeline call
     steps: int = 0
-    started: float = field(default_factory=time.monotonic)  # of the current task
+    started: float = field(default_factory=time.monotonic)
     finished: float | None = None
     error: str | None = None
-    previews: list[Path] = field(default_factory=list)      # pass 1, one per seed
-    refined: dict[int, Path] = field(default_factory=dict)  # by image index
-    refining: int | None = None
+    previews: list[Path] = field(default_factory=list)  # pass 1, one per seed
+    refined: list[Path] = field(default_factory=list)   # in seed order, as they finish
     timings: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -106,8 +105,8 @@ class Job:
         return {"id": self.id, "stage": self.stage, "step": self.step, "steps": self.steps,
                 "count": self.request["count"], "elapsed": round(end - self.started, 1),
                 "error": self.error, "rewritten": self.request.get("rewritten"),
-                "refining": self.refining,
-                "images": [{"n": n, "seed": seed, "refined": n in self.refined}
+                "refining": len(self.refined) if self.stage == "refine" else None,
+                "images": [{"n": n, "seed": seed, "refined": n < len(self.refined)}
                            for n, seed in enumerate(self.seeds[:len(self.previews)])]}
 
 
@@ -211,41 +210,25 @@ class PocServer(ThreadingHTTPServer):
                                           request["caption"])
 
     def start(self, request: dict[str, Any]) -> Job | None:
-        """Start the request's pass 1 in the background, or None while the GPU is busy."""
+        """Start the request in the background, or None while the GPU is busy."""
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         name, n = f"serve-{stamp}", 1
         while name in self.jobs or (GENERATED_DIR / name).exists():
             n += 1
             name = f"serve-{stamp}-{n}"
-        job = Job(name, GENERATED_DIR / name, request)
-        stage = "rewrite" if request["rewrite"] else "pass 1"
-        if not self.launch(job, stage, lambda: self.compose(job)): return None
+        job = Job(name, GENERATED_DIR / name, request,
+                  stage="rewrite" if request["rewrite"] else "pass 1")
+        with self.lock:
+            if self.running is not None: return None
+            self.running = job
         self.jobs[job.id] = job
+        threading.Thread(target=self.run, args=(job,), daemon=True).start()
         return job
 
-    def start_refine(self, job: Job, n: int) -> bool:
-        """Refine image `n` of a finished pass 1 in the background; False while the GPU is busy.
-        An image already refined is left as it is."""
-        if not 0 <= n < len(job.previews) or job.stage == "error":
-            raise BadRequest(f"{job.id} has no image {n} to refine")
-        if n in job.refined: return True
-        return self.launch(job, "refine", lambda: self.refine_one(job, n), refining=n)
-
-    def launch(self, job: Job, stage: str, task: Callable[[], None],
-               refining: int | None = None) -> bool:
-        """Run `task` on a thread if nothing else is running."""
-        with self.lock:
-            if self.running is not None: return False
-            self.running = job
-            job.stage, job.refining, job.error = stage, refining, None
-            job.step = job.steps = 0
-            job.started, job.finished = time.monotonic(), None
-        threading.Thread(target=self.run_task, args=(job, task), daemon=True).start()
-        return True
-
-    def run_task(self, job: Job, task: Callable[[], None]) -> None:
+    def run(self, job: Job) -> None:
         try:
-            task()
+            self.compose(job)
+            self.refine_all(job)
             job.stage = "done"
         except Exception as e:  # shown on the page; the server keeps running
             job.error = f"{type(e).__name__}: {e}"
@@ -253,7 +236,6 @@ class PocServer(ThreadingHTTPServer):
             log(f"{job.id}: failed, {job.error}")
         finally:
             job.finished = time.monotonic()
-            job.refining = None
             if job.folder.exists(): self.save(job)
             with self.lock:
                 self.running = None
@@ -269,8 +251,7 @@ class PocServer(ThreadingHTTPServer):
         if r["rewrite"]:
             assert self.rewriter is not None  # parse() allows a rewrite only with one
             t = time.monotonic()
-            r["rewritten"] = self.rewriter(r["type"], prompts.color_text(r["color"]),
-                                           r["name"], r["caption"])
+            r["rewritten"] = self.rewriter(r["type"], r["name"], r["caption"])
             job.timings["rewrite_s"] = round(time.monotonic() - t, 2)
             log(f"{job.id}: rewritten in {job.timings['rewrite_s']} s")
             self.check_length(r)
@@ -289,28 +270,36 @@ class PocServer(ThreadingHTTPServer):
             job.previews.append(path)
         grid(images).save(job.folder / f"{lora.label}.png")
 
-    def refine_one(self, job: Job, n: int) -> None:
+    def refine_all(self, job: Job) -> None:
+        """Refine every pass-1 image, one per pipeline call: at the 2x size one image already
+        keeps the GPU busy, and the page can show each as soon as it is done."""
         r = job.request
-        seed = job.seeds[n]
+        job.stage = "refine"
+        lora = Lora(self.lora.path, r["lora_scale"])
         refine = Lora(self.refine.path, r["refine_scale"])
-        image = Image.open(job.previews[n]).convert("RGB")
-        t = time.monotonic()
-        [result] = self.generator.refine([image], refine, [self.card(r)], [seed], r["strength"],
-                                         r["negative"], on_step=job.progress)
-        job.timings.setdefault("refine_s", {})[str(seed)] = round(time.monotonic() - t, 2)
-        path = job.folder / "images" / f"seed-{seed}-refined.png"
-        result.save(path)
-        job.refined[n] = path
+        card = self.card(r)
+        results = []
+        for preview, seed in zip(job.previews, job.seeds, strict=True):
+            t = time.monotonic()
+            [result] = self.generator.refine([Image.open(preview).convert("RGB")], refine, [card],
+                                             [seed], r["strength"], r["negative"],
+                                             on_step=job.progress)
+            job.timings.setdefault("refine_s", []).append(round(time.monotonic() - t, 2))
+            path = job.folder / "images" / f"seed-{seed}-refined.png"
+            result.save(path)
+            job.refined.append(path)
+            results.append(result)
+        # Named as mtggen-generate names a refined grid.
+        grid(results).save(job.folder / f"{lora.label}__{refine.label}__s{r['strength']:g}.png")
 
     def save(self, job: Job) -> None:
         r = job.request
         settings = {
             **r, "config": str(self.config_path),
-            # As mtggen-generate writes them, so mtggen-view-samples can read the folder: the
-            # grid is pass 1 only. Refined images are single files, images/seed-*-refined.png.
-            "loras": [Lora(self.lora.path, r["lora_scale"]).label], "refine": [],
-            "refine_with": Lora(self.refine.path, r["refine_scale"]).label,
-            "refined_seeds": sorted(job.seeds[n] for n in job.refined),
+            # As mtggen-generate writes them, so mtggen-view-samples can read the folder.
+            "loras": [Lora(self.lora.path, r["lora_scale"]).label],
+            "refine": [Lora(self.refine.path, r["refine_scale"]).label],
+            "refine_strength": [r["strength"]],
             "timings": job.timings,
             "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
             "error": job.error,
@@ -346,19 +335,14 @@ class Handler(BaseHandler):
     def do_POST(self) -> None:
         server = cast(PocServer, self.server)
         path = urlparse(self.path).path
-        if path not in ("/api/generate", "/api/refine"):
+        if path != "/api/generate":
             self.send_json({"error": f"no page {self.path}"}, HTTPStatus.NOT_FOUND)
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict): raise BadRequest("the body must be a JSON object")
-            if path == "/api/generate":
-                job = server.start(server.parse(body))
-            else:
-                job = server.jobs.get(str(body.get("id")))
-                if job is None: raise BadRequest(f"no request {body.get('id')!r}")
-                if not server.start_refine(job, int(body.get("n", -1))): job = None
+            job = server.start(server.parse(body))
         except (BadRequest, json.JSONDecodeError, ValueError, TypeError) as e:
             self.send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
             return

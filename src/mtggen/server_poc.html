@@ -51,11 +51,13 @@
 
   .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
   .tile { background: var(--bg0); margin: 0; }
+  .tile { overflow: hidden; }
   .tile img { display: block; width: 100%; aspect-ratio: 608 / 448; object-fit: contain; }
+  /* A pass-1 image is only a placeholder until its refined version is there. */
+  .tile img.draft { filter: blur(12px) brightness(0.7); }
   .tile figcaption { padding: 4px 10px; color: var(--fg4); display: flex; justify-content: space-between;
                      align-items: center; }
-  .tile figcaption button { padding: 2px 10px; }
-  .tile figcaption span { color: var(--ok); }
+  .tile figcaption span { color: var(--gray); }
   .empty { color: var(--gray); padding: 40px 0; }
 
   @media (max-width: 860px) {
@@ -123,12 +125,9 @@ async function api(path, options) {
 }
 
 const STAGES = { rewrite: "Rewriting the caption", "pass 1": "Pass 1", refine: "Refine" };
-let busy = false;
 
 function setBusy(value) {
-  busy = value;
   $("go").disabled = value;
-  for (const button of document.querySelectorAll(".tile button")) button.disabled = value;
 }
 
 async function follow(id) {
@@ -145,23 +144,12 @@ async function follow(id) {
       else say(`done in ${s.elapsed} s (${s.id})`, "ok");
       break;
     }
+    const image = s.stage === "refine" ? ` ${s.refining + 1}/${s.count}` : "";
     const steps = s.stage === "rewrite" ? "" : ` step ${s.step}/${s.steps || "…"}`;
-    say(`${STAGES[s.stage]}${steps}, ${Math.round(s.elapsed)} s`);
+    say(`${STAGES[s.stage]}${image}${steps}, ${Math.round(s.elapsed)} s`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   setBusy(false);
-}
-
-async function refine(id, n) {
-  setBusy(true);
-  try {
-    await api("/api/refine", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, n }) });
-    await follow(id);
-  } catch (error) {
-    say(error.message, "err");
-    setBusy(false);
-  }
 }
 
 function show(s) {
@@ -174,13 +162,12 @@ function show(s) {
   }
   $("results").replaceChildren(rewritten ?? "", el("div", { className: "results" }, ...s.images.map((image) => {
     const src = `/image?id=${encodeURIComponent(s.id)}&n=${image.n}${image.refined ? "&refined=1" : ""}`;
-    const action = image.refined ? el("span", { textContent: "refined" })
-      : s.refining === image.n ? el("span", { textContent: "refining…" })
-      : el("button", { type: "button", textContent: "refine", disabled: busy,
-                       onclick: () => refine(s.id, image.n) });
+    const img = el("img", { src, alt: `seed ${image.seed}`, className: image.refined ? "" : "draft" });
+    const state = image.refined ? null
+      : el("span", { textContent: s.refining === image.n ? "refining…" : s.stage === "done" ? "not refined" : "waiting" });
     return el("figure", { className: "tile" },
-      el("a", { href: src, target: "_blank", title: "Open full size" }, el("img", { src, alt: `seed ${image.seed}` })),
-      el("figcaption", {}, `seed ${image.seed} `, action));
+      image.refined ? el("a", { href: src, target: "_blank", title: "Open full size" }, img) : img,
+      el("figcaption", {}, `seed ${image.seed} `, state));
   })));
 }
 
